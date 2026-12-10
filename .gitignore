@@ -4,6 +4,7 @@ renv-cache/
 usage/
 templates/
 archive/
-./config.toml
-./projects.toml
-./tracked.toml
+
+config.toml
+projects.toml
+tracked.toml
