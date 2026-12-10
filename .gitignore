@@ -1,0 +1,9 @@
+target/
+store/
+renv-cache/
+usage/
+templates/
+archive/
+./config.toml
+./projects.toml
+./tracked.toml

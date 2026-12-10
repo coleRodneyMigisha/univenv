@@ -1,0 +1,10 @@
+# When offline, run `cargo --config .cargo/cargo-offline.toml build
+# It tells cargo: "never go to the internet for crates; use the folder of downloaded crates instead".
+[source.crates-io]
+replace-with = "vendored-sources"
+
+[source.vendored-sources]
+directory = "/home/kingcole/Code/holiday_projects/02_univenv/offline/vendor"
+
+[net]
+offline = true
