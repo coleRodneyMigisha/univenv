@@ -1,1 +1,0 @@
-uv_args = ["--find-links", "/home/kingcole/Documents/dev_growth/data_science/offline/wheels", "--find-links", "/home/kingcole/Documents/dev_growth/python/offline/wheels"]
