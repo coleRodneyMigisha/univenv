@@ -6,6 +6,8 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 use univenv::{human_bytes, names};
+use univenv::home::{Home, unix_now};
+use univenv::pod;
 
 
 #[derive(Parser)]
@@ -21,12 +23,20 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     // list the packages installed in venv (or a site-packages folder)
-    Scan { path: PathBuf}
+    Scan { path: PathBuf},
+    // create ~/univenv (store, archive, usage)
+    Init,
+    // show this project's pods, or with --pods every pod in store
+    Ls {
+        #[arg(long)]
+        pods: bool
+    }
 }
 
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    let home = Home::locate();
     let here = cli.chdir.canonicalize().with_context(|| format!("{} does not exist", cli.chdir.display()))?;
 
     match cli.command {
@@ -46,6 +56,22 @@ fn main() -> Result<()> {
                 println!("problem: {p}");
             }
             println!("{} packages, {}", dists.len(), human_bytes(total));
+        }
+        Cmd::Init => {
+            home.init()?;
+            println!("univenv home ready at {}", home.root.display());
+        }
+        Cmd::Ls { pods } => {
+            let _ = pods; // the per project view arrives on Day 3, with projects
+            let cfg = home.config()?;
+            let now = unix_now();
+            println!("{:<42} {:>9} {:>6}", "pod", "size", "idle");
+            for m in pod::list(&home)? {
+                let idle = (now - pod::last_used(&home, &m)) / 86_400;
+                let flag = if idle >= cfg.warn_days as i64 { " <- archived soon" } else { "" };
+                println!("{:<42} {:>9} {:>5}d{flag}", m.key().to_string(), human_bytes(m.size), 
+                idle);
+            }
         }
     }
     Ok(())

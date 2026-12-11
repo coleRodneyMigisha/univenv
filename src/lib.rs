@@ -5,6 +5,8 @@
 pub mod distinfo;
 pub mod names;
 pub mod venv;
+pub mod pod;
+pub mod home;
 
 
 #[cfg(test)]
