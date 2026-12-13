@@ -7,6 +7,8 @@ pub mod names;
 pub mod venv;
 pub mod pod;
 pub mod home;
+pub mod project;
+pub mod uvcli;
 
 
 #[cfg(test)]
