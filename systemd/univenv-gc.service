@@ -1,0 +1,10 @@
+# ~/.config/systemd/user/univenv-gc.service
+# one runof `univenv gc`: warn about dormant pods, archive the ones idle for 30 days
+
+
+[Unit]
+Description=univenv: warn about and archive dormant Python packages
+
+[Service]
+Type=oneshot
+ExecStart=%h/.cargo/bin/univenv gc

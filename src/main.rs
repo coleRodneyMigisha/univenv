@@ -4,9 +4,9 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 use univenv::home::{Home, unix_now};
-use univenv::pod;
+use univenv::pod::{self, PodKey};
 use univenv::project::{self, Project, ProjectFile};
-use univenv::{human_bytes, names};
+use univenv::{human_bytes, names, gc};
 
 #[derive(Parser)]
 #[command(name = "univenv", version, about = "One shared store of Python packages for every project")]
@@ -56,6 +56,23 @@ enum Cmd {
     },
     /// Which projects use which versions of a package?
     Why { name: String },
+    /// Warn about pods idle for 25 days, archive those idle for 30
+    Gc {
+        #[arg(long)]
+        dry_run: bool,
+        /// No desktop notification (for scripts)
+        #[arg(long)]
+        quiet: bool
+    },
+    /// Bring archived pods back: the given ones, or every one a project needs
+    Restore {
+        keys: Vec<String>
+    },
+    /// Delete archives older than N days for good
+    Purge {
+        #[arg(long, default_value_t = 90)]
+        older_than_days: u64
+    }
 }
 
 fn main() -> Result<()> {
@@ -161,6 +178,61 @@ fn main() -> Result<()> {
             if !found {
                 println!("no project uses {name}");
             }
+        }
+        Cmd::Gc { dry_run, quiet } => {
+            let cfg = home.config()?;
+            let plan = gc::plan(&home, &cfg, unix_now())?;
+            for a in &plan.warn {
+                println!("warn: {} idle {} days, archived in {} days", a.manifest.key(), a.idle_days, cfg.archive_days as i64 - a.idle_days);
+            }
+            let mut saved = 0;
+            for a in &plan.archive {
+                let key = a.manifest.key();
+                if dry_run {
+                    println!("would archive: {key} (idle {} days, {})", a.idle_days, human_bytes(a.manifest.size));
+                } else {
+                    let compressed = gc::archive_pod(&home, &key)?;
+                    saved += a.manifest.size.saturating_sub(compressed);
+                    println!("archived: {key} ({} -> {})", human_bytes(a.manifest.size), human_bytes(compressed));
+                }
+            }
+            if !dry_run && !quiet && (!plan.warn.is_empty() || !plan.archive.is_empty()) {
+                let body = format!("{} package(s) archived (saved {}), {}  more will be archived within {} days. `univenv ls --pods` for details.", plan.archive.len(), human_bytes(saved), plan.warn.len(), cfg.archive_days - cfg.warn_days);
+                let _ = std::process::Command::new("notify-send").args(["--app-name=univenv", "univenv", &body]).status();
+            }
+            if plan.warn.is_empty() && plan.archive.is_empty() {
+                println!("nothing dormant");
+            }
+        }
+        Cmd::Restore { keys } => {
+            let wanted: Vec<PodKey> =  if keys.is_empty() {
+                let mut all = Vec::new();
+                for dir in home.projects()? {
+                    if let Ok(Some(lock)) = Project::load(&dir).and_then(|p| p.lock()) {
+                        all.extend(lock.pod.into_iter().filter(|k| !k.dir(&home).exists()));
+                    }
+                }
+                all.sort();
+                all.dedup();
+                all
+            } else {
+                keys.iter().map(|k| PodKey::parse(k).with_context(|| format!("{k:?} is not name==version==tag"))).collect::<Result<_>>()?
+            };
+            if wanted.is_empty() {
+                println!("nothing to restore");
+            }
+            for key in wanted {
+                gc::restore_pod(&home, &key)?;
+                println!("restored {key}");
+            }
+        }
+        Cmd::Purge { older_than_days } => {
+            let gone = gc::purge(&home, older_than_days, unix_now())?;
+            let total: u64 = gone.iter().map(|g| g.1).sum();
+            for (key, size) in &gone {
+                println!("deleted archive {key} ({})", human_bytes(*size));
+            }
+            println!("purged {} archive(s), {}", gone.len(), human_bytes(total));
         }
     }
     Ok(())

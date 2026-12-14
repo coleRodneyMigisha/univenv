@@ -1,0 +1,16 @@
+# ~/.config/systemd/user/univenv-gc.service
+# runs univenv-gc.service once a day
+# persistent = true
+# if the laptop was off at the planned time, run as soon as it is on again, so a day is never silently skipped
+
+
+[Unit]
+Description=Run univenv gc daily
+
+[Timer]
+OnCalendar = daily
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
