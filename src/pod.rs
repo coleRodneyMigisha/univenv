@@ -49,7 +49,7 @@ impl PodKey {
         home.usage().join(self.to_string())
     }
 
-    pub fn archive_file(&self, home: Home) -> PathBuf {
+    pub fn archive_file(&self, home: &Home) -> PathBuf {
         home.archive().join(format!("{self}.tar.gz"))
     }
 }

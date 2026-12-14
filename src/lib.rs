@@ -9,6 +9,7 @@ pub mod pod;
 pub mod home;
 pub mod project;
 pub mod uvcli;
+pub mod gc;
 
 
 #[cfg(test)]
