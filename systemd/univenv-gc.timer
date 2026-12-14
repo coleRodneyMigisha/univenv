@@ -8,7 +8,7 @@
 Description=Run univenv gc daily
 
 [Timer]
-OnCalendar = daily
+OnCalendar=daily
 RandomizedDelaySec=1h
 Persistent=true
 
