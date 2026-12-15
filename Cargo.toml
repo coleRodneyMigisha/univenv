@@ -11,3 +11,6 @@ serde = { version = "1", features = ["derive"] }
 toml = "1"
 flate2 = "1"
 tar = "0.4"
+sha2 = "0.11"
+base64 = "0.23"
+walkdir = "2"

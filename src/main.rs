@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use univenv::home::{Home, unix_now};
 use univenv::pod::{self, PodKey};
 use univenv::project::{self, Project, ProjectFile};
-use univenv::{human_bytes, names, gc};
+use univenv::{adopt, doctor, gc, human_bytes, names};
 
 #[derive(Parser)]
 #[command(name = "univenv", version, about = "One shared store of Python packages for every project")]
@@ -72,7 +72,23 @@ enum Cmd {
     Purge {
         #[arg(long, default_value_t = 90)]
         older_than_days: u64
-    }
+    },
+    /// Convert an existing normal venv into a thin one, in place (with automatic rollback).
+    Adopt {
+        venv: PathBuf,
+        /// Only show what would happen and how much space it would save.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Check everything is consistent; --verify also checks every file's hash.
+    Doctor {
+        #[arg(long)]
+        verify: bool,
+    },
+    /// Disk space: the store, the archives, and what separate venvs would need.
+    Stats,
+    /// Stop tracking a project folder (e.g. after deleting it).
+    Forget { dir: PathBuf },
 }
 
 fn main() -> Result<()> {
@@ -233,6 +249,46 @@ fn main() -> Result<()> {
                 println!("deleted archive {key} ({})", human_bytes(*size));
             }
             println!("purged {} archive(s), {}", gone.len(), human_bytes(total));
+        }
+        Cmd::Adopt { venv, dry_run } => {
+            let r = adopt::adopt(&home, &here.join(venv), dry_run)?;
+            for (key, size, shared) in &r.pods {
+                println!(" {:<45} {:>9} {}", key.to_string(), human_bytes(*size), if *shared { "already in store" } else { "new pod" });
+            }
+            for s in &r.skipped {
+                println!(" skipped: {s}");
+            }
+            let verb = if dry_run { "would free" } else { "freed" };
+            println!("{verb} {} in the venv; the store grows by {}; net saving {}",
+                     human_bytes(r.freed), human_bytes(r.stored), human_bytes(r.freed - r.stored));
+        }
+        Cmd::Doctor { verify } => {
+            let problems = doctor::doctor(&home, verify)?;
+            if problems.is_empty() {
+                println!("all good");
+            }
+            for p in &problems {
+                println!("- {p}");
+            }
+            if !problems.is_empty() {
+                std::process::exit(1);
+            }
+        }
+        Cmd::Stats => {
+            let s = doctor::stats(&home)?;
+            println!("store      {} pods, {}", s.pods, human_bytes(s.store_bytes));
+            println!("archive    {} archives, {}", s.archives, human_bytes(s.archive_bytes));
+            println!("projects   {} using the store", s.projects);
+            println!("without univenv, those projects would need {}", human_bytes(s.without_univenv));
+            if s.without_univenv > s.store_bytes {
+                println!("saving     {}", human_bytes(s.without_univenv - s.store_bytes));
+            }
+        }
+        Cmd::Forget { dir } => {
+            let dir = here.join(dir);
+            let dir = dir.canonicalize().unwrap_or(dir);
+            home.register(&dir, false)?;
+            println!("forgot {}", dir.display());
         }
     }
     Ok(())

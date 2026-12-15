@@ -10,6 +10,8 @@ pub mod home;
 pub mod project;
 pub mod uvcli;
 pub mod gc;
+pub mod adopt;
+pub mod doctor;
 
 
 #[cfg(test)]
