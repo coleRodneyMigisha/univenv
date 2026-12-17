@@ -39,7 +39,11 @@ impl PodKey {
         if parts.next().is_some() || name.is_empty() || version.is_empty() || tag.is_empty() {
             return None;
         }
-        Some(PodKey { name: name.into(), version: version.into(), tag: tag.into() })
+        Some(PodKey { 
+            name: name.into(), 
+            version: version.into(), 
+            tag: tag.into() 
+        })
     }
     pub fn dir(&self, home: &Home) -> PathBuf {
         home.store().join(&self.name).join(&self.version).join(&self.tag)
