@@ -67,7 +67,7 @@ fn own_scripts(dist: &Dist) -> Vec<String> {
 /// missing files are skipped
 fn move_file(from: &Path, to: &Path, rel: &str) -> Result<bool> {
     let src = from.join(rel);
-    if !src.exists() {
+    if !src.exists() || src.is_dir() {
         return Ok(false);
     }
     let dst = to.join(rel);
@@ -158,6 +158,15 @@ pub fn adopt(home: &Home, venv: &Path, dry_run: bool) -> Result<AdoptReport> {
             if move_file(&bin, &bin_backup, &name)? {
                 moved_scripts.push(name);
             }
+        }
+    }
+    // an emptied x.dist-info folder left in site-packages would hide the pod's own metadata
+    // (the package then reads its version as None), so remove those before testing
+    for rel in &moved {
+        let top = rel.split('/').next().unwrap_or_default();
+        if top.ends_with(".dist-info") && site.join(top).is_dir() {
+            prune_empty_dirs(&site.join(top));
+            let _ = fs::remove_dir(site.join(top));
         }
     }
     keys.sort();

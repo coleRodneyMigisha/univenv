@@ -108,6 +108,9 @@ pub fn import_dist(home: &Home, site: &Path, dist: &Dist, python: &str) -> Resul
         } else {
             tmp.join(&entry.path)
         };
+        if src.is_dir() {
+            continue; // pip lists some __pycache__ folders in RECORD; their files are not ours to copy
+        }
         if !src.exists() {
             if entry.hash.is_some() {
                 bail!("{key}: {} is listed in RECORD but missing on disk", src.display());
@@ -214,6 +217,21 @@ mod tests {
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].files, 5); // __init__.py, script, METADATA, WHEEL, RECORD
         assert!(!home.incoming().join(format!("{key}-{}", std::process::id())).exists());
+    }
+
+    #[test]
+    fn import_skips_folders_listed_in_record() {
+        let home = Home { root: temp_dir("pod_dir_home") };
+        home.init().unwrap();
+        let site = temp_dir("pod_dir_site");
+        fake_dist(&site, "demo", "1.0", "py3-none-any", &[("demo/__init__.py", "X = 1\n")], &[]);
+        fs::create_dir_all(site.join("demo/__pycache__")).unwrap();
+        let record = site.join("demo-1.0.dist-info/RECORD");
+        let text = fs::read_to_string(&record).unwrap() + "demo/__pycache__,,\n";
+        fs::write(&record, text).unwrap();
+        let (dists, _) = scan_site(&site).unwrap();
+        let (key, _) = import_dist(&home, &site, &dists[0], "3.14").unwrap();
+        assert!(key.dir(&home).join("demo/__init__.py").exists());
     }
 
     #[test]
