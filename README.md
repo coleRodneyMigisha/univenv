@@ -2,7 +2,7 @@
 
 One shared store of Python packages for every project on this computer. Each package version is kept once in
 `~/univenv/store`; a project's `.venv` holds only a `.pth` file that points at the versions it uses, and
-packages nobody has imported for 30 days are archived.
+packages nobody has imported for 30 days are archived. JavaScript and Rust projects can be tracked too.
 
 ## Install
 
@@ -24,10 +24,14 @@ systemctl --user daemon-reload && systemctl --user enable --now univenv-gc.timer
 | `univenv gc` / `restore` / `purge` | warn at 25 idle days, archive at 30, bring back, delete for good |
 | `univenv adopt <venv>` | convert an existing venv in place, with automatic rollback |
 | `univenv doctor [--verify]` / `stats` / `forget` | health checks, file hashes, space report |
+| `univenv adopt <project folder>` | start tracking a JavaScript or Rust project (no cleaning yet) |
+| `univenv ls --tracked` / `--pins` | the tracked projects, their build folder size and idle days |
+| `univenv pin` / `unpin` | mark a tracked project as never to be cleaned |
+| `--lang <python\|javascript\|rust>` | say the language when the files do not |
 
 ## Where things live
 
-`~/univenv/store` (pods), `archive`, `usage` (last-import markers), `config.toml`, `projects.toml`.
+`~/univenv/store` (pods), `archive`, `usage` (last-import markers), `config.toml`, `projects.toml`, `tracked.toml`.
 
 ## Known limitations
 

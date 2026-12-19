@@ -6,14 +6,18 @@ use std::path::PathBuf;
 use univenv::home::{Home, unix_now};
 use univenv::pod::{self, PodKey};
 use univenv::project::{self, Project, ProjectFile};
-use univenv::{adopt, doctor, gc, human_bytes, names};
+use univenv::lang::{self, Lang};
+use univenv::{adopt, doctor, gc, human_bytes, names, tracked};
 
 #[derive(Parser)]
-#[command(name = "univenv", version, about = "One shared store of Python packages for every project")]
+#[command(name = "univenv", version, about = "One shared store for every project: Python, JavaScript, Rust, and templates")]
 struct Cli {
     /// Run as if started in this folder (like `git -C`).
     #[arg(short = 'C', long = "chdir", global = true, default_value = ".")]
     chdir: PathBuf,
+    /// The project's language, when univenv should not guess it from the files (python, javascript, rust).
+    #[arg(long, global = true)]
+    lang: Option<String>,
     #[command(subcommand)]
     command: Cmd,
 }
@@ -24,7 +28,7 @@ enum Cmd {
     Scan { path: PathBuf },
     /// Create ~/univenv (store, archive, usage). Safe to run again.
     Init,
-    /// Make a new project: univenv.toml plus an empty, thin .venv.
+    /// Make a new project: Python (univenv.toml + a thin .venv) or JavaScript (package.json).
     New {
         dir: PathBuf,
         #[arg(long, default_value = "3.14")]
@@ -49,36 +53,38 @@ enum Cmd {
         #[arg(long)]
         online: bool,
     },
-    /// Show this project's pods, or with --pods every pod in the store.
-    Ls {
-        #[arg(long)]
-        pods: bool,
-    },
-    /// Which projects use which versions of a package?
-    Why { name: String },
-    /// Warn about pods idle for 25 days, archive those idle for 30
-    Gc {
-        #[arg(long)]
-        dry_run: bool,
-        /// No desktop notification (for scripts)
-        #[arg(long)]
-        quiet: bool
-    },
-    /// Bring archived pods back: the given ones, or every one a project needs
-    Restore {
-        keys: Vec<String>
-    },
-    /// Delete archives older than N days for good
-    Purge {
-        #[arg(long, default_value_t = 90)]
-        older_than_days: u64
-    },
-    /// Convert an existing normal venv into a thin one, in place (with automatic rollback).
+    /// Python: convert a normal venv into a thin one. JavaScript/Rust: start tracking the project.
     Adopt {
-        venv: PathBuf,
+        path: PathBuf,
         /// Only show what would happen and how much space it would save.
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Show this project's pods; --pods every pod; --tracked the JavaScript and Rust projects; --pins the pinned ones.
+    Ls {
+        #[arg(long)]
+        pods: bool,
+        #[arg(long)]
+        tracked: bool,
+        #[arg(long)]
+        pins: bool,
+    },
+    /// Which projects use which versions of a package?
+    Why { name: String },
+    /// Warn about pods idle for 25 days, archive those idle for 30.
+    Gc {
+        #[arg(long)]
+        dry_run: bool,
+        /// No desktop notification (for scripts).
+        #[arg(long)]
+        quiet: bool,
+    },
+    /// Bring archived pods back: the given ones, or every one a project needs.
+    Restore { keys: Vec<String> },
+    /// Delete archives older than N days for good.
+    Purge {
+        #[arg(long, default_value_t = 90)]
+        older_than_days: u64,
     },
     /// Check everything is consistent; --verify also checks every file's hash.
     Doctor {
@@ -89,6 +95,17 @@ enum Cmd {
     Stats,
     /// Stop tracking a project folder (e.g. after deleting it).
     Forget { dir: PathBuf },
+    /// Never clean this JavaScript/Rust project, however long it is idle.
+    Pin {
+        #[arg(default_value = ".")]
+        dir: PathBuf,
+    },
+    /// Undo `pin`.
+    Unpin {
+        #[arg(default_value = ".")]
+        dir: PathBuf,
+    },
+
 }
 
 fn main() -> Result<()> {
@@ -119,6 +136,7 @@ fn main() -> Result<()> {
             home.init()?;
             println!("univenv home ready at {}", home.root.display());
         }
+
         Cmd::New { dir, python } => {
             let dir = here.join(dir);
             std::fs::create_dir_all(&dir)?;
@@ -130,6 +148,7 @@ fn main() -> Result<()> {
             project::sync(&home, &p, false)?;
             println!("new project {} (Python {}); next: univenv add <package>", p.dir.display(), p.file.python);
         }
+
         Cmd::Add { specs, online } => {
             let mut p = Project::find(&here)?;
             let old = p.file.clone();
@@ -144,6 +163,7 @@ fn main() -> Result<()> {
                 }
             }
         }
+
         Cmd::Remove { name, online } => {
             let mut p = Project::find(&here)?;
             if !p.remove_requirement(&name) {
@@ -152,8 +172,52 @@ fn main() -> Result<()> {
             p.save()?;
             print_sync(&project::sync(&home, &p, online)?);
         }
+
         Cmd::Sync { online } => print_sync(&project::sync(&home, &Project::find(&here)?, online)?),
-        Cmd::Ls { pods } => {
+        Cmd::Adopt { path, dry_run } if !here.join(&path).join("pyvenv.cfg").exists() => {
+            let dir = here.join(&path).canonicalize().with_context(|| format!("{} does not exist", path.display()))?;
+            let l = match cli.lang.as_deref() {
+                Some(s) => Lang::parse(s).with_context(|| format!("unknown language {s:?}"))?,
+                None => lang::detect(&dir).with_context(|| format!("{} is not a venv, and has no package.json or Cargo.toml", dir.display()))?,
+            };
+            match l {
+                Lang::Python => bail!("for Python, adopt the venv folder itself: univenv adopt {}/.venv", path.display()),
+
+                _ => {
+                    if !dry_run {
+                        tracked::track(&home, &dir, l)?;
+                    }
+                    let what = if l == Lang::Rust { "target/" } else { "node_modules" };
+                    println!("{} {} ({l}): its {what} is cleaned after {} idle days",
+                             if dry_run { "would track" } else { "tracking" }, dir.display(), home.config()?.archive_days);
+                }
+            }
+        }
+        Cmd::Adopt { path, dry_run } => {
+            let r = adopt::adopt(&home, &here.join(path), dry_run)?;
+            for (key, size, shared) in &r.pods {
+                println!("  {:<45} {:>9}  {}", key.to_string(), human_bytes(*size), if *shared { "already in store" } else { "new pod" });
+            }
+            for s in &r.skipped {
+                println!("  skipped: {s}");
+            }
+            let verb = if dry_run { "would free" } else { "freed" };
+            println!("{verb} {} in the venv; the store grows by {}; net saving {}",
+                     human_bytes(r.freed), human_bytes(r.stored), human_bytes(r.freed - r.stored));
+        }
+        Cmd::Ls { tracked: show_tracked, pins, .. } if show_tracked || pins => {
+            let cfg = home.config()?;
+            let now = unix_now();
+            println!("{:<52} {:<10} {:>9} {:>6}", "project", "language", "size", "idle");
+            for t in tracked::list(&home)?.into_iter().filter(|t| !pins || t.pinned) {
+                let folder = if t.lang == Lang::Rust { "target" } else { "node_modules" };
+                let size = tracked::dir_size(&t.path.join(folder));
+                let idle = (now - tracked::last_used(&t)) / 86_400;
+                let flag = if t.pinned { "  pinned" } else if idle >= cfg.warn_days as i64 && size > 0 { "  <- cleaned soon" } else { "" };
+                println!("{:<52} {:<10} {:>9} {:>5}d{flag}", t.path.display(), t.lang.to_string(), human_bytes(size), idle);
+            }
+        }
+        Cmd::Ls { pods, .. } => {
             let cfg = home.config()?;
             let now = unix_now();
             let project = if pods { None } else { Project::find(&here).ok() };
@@ -199,7 +263,8 @@ fn main() -> Result<()> {
             let cfg = home.config()?;
             let plan = gc::plan(&home, &cfg, unix_now())?;
             for a in &plan.warn {
-                println!("warn: {} idle {} days, archived in {} days", a.manifest.key(), a.idle_days, cfg.archive_days as i64 - a.idle_days);
+                println!("warn: {} idle {} days, archived in {} days",
+                         a.manifest.key(), a.idle_days, cfg.archive_days as i64 - a.idle_days);
             }
             let mut saved = 0;
             for a in &plan.archive {
@@ -213,15 +278,17 @@ fn main() -> Result<()> {
                 }
             }
             if !dry_run && !quiet && (!plan.warn.is_empty() || !plan.archive.is_empty()) {
-                let body = format!("{} package(s) archived (saved {}), {}  more will be archived within {} days. `univenv ls --pods` for details.", plan.archive.len(), human_bytes(saved), plan.warn.len(), cfg.archive_days - cfg.warn_days);
+                let body = format!("{} package(s) archived (saved {}), {} more will be archived within {} days. `univenv ls --pods` for details.",
+                                   plan.archive.len(), human_bytes(saved), plan.warn.len(), cfg.archive_days - cfg.warn_days);
                 let _ = std::process::Command::new("notify-send").args(["--app-name=univenv", "univenv", &body]).status();
             }
             if plan.warn.is_empty() && plan.archive.is_empty() {
                 println!("nothing dormant");
             }
         }
+
         Cmd::Restore { keys } => {
-            let wanted: Vec<PodKey> =  if keys.is_empty() {
+            let wanted: Vec<PodKey> = if keys.is_empty() {
                 let mut all = Vec::new();
                 for dir in home.projects()? {
                     if let Ok(Some(lock)) = Project::load(&dir).and_then(|p| p.lock()) {
@@ -250,18 +317,6 @@ fn main() -> Result<()> {
             }
             println!("purged {} archive(s), {}", gone.len(), human_bytes(total));
         }
-        Cmd::Adopt { venv, dry_run } => {
-            let r = adopt::adopt(&home, &here.join(venv), dry_run)?;
-            for (key, size, shared) in &r.pods {
-                println!(" {:<45} {:>9} {}", key.to_string(), human_bytes(*size), if *shared { "already in store" } else { "new pod" });
-            }
-            for s in &r.skipped {
-                println!(" skipped: {s}");
-            }
-            let verb = if dry_run { "would free" } else { "freed" };
-            println!("{verb} {} in the venv; the store grows by {}; net saving {}",
-                     human_bytes(r.freed), human_bytes(r.stored), human_bytes(r.freed - r.stored));
-        }
         Cmd::Doctor { verify } => {
             let problems = doctor::doctor(&home, verify)?;
             if problems.is_empty() {
@@ -283,14 +338,28 @@ fn main() -> Result<()> {
             if s.without_univenv > s.store_bytes {
                 println!("saving     {}", human_bytes(s.without_univenv - s.store_bytes));
             }
+
         }
         Cmd::Forget { dir } => {
             let dir = here.join(dir);
             let dir = dir.canonicalize().unwrap_or(dir);
             home.register(&dir, false)?;
+            tracked::untrack(&home, &dir)?;
             println!("forgot {}", dir.display());
         }
+        Cmd::Pin { dir } => pin(&home, &here.join(dir), true)?,
+        Cmd::Unpin { dir } => pin(&home, &here.join(dir), false)?,
+
     }
+    Ok(())
+}
+
+fn pin(home: &Home, dir: &std::path::Path, on: bool) -> Result<()> {
+    let dir = dir.canonicalize().with_context(|| format!("{} does not exist", dir.display()))?;
+    if !tracked::set_pinned(home, &dir, on)? {
+        bail!("{} is not tracked (pins are for JavaScript and Rust projects: `univenv adopt {}` first)", dir.display(), dir.display());
+    }
+    println!("{} {}", if on { "pinned" } else { "unpinned" }, dir.display());
     Ok(())
 }
 
