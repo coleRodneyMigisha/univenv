@@ -6,7 +6,7 @@ packages nobody has imported for 30 days are archived. JavaScript and Rust proje
 
 ## Install
 
-```bash
+```zsh
 cargo install --path . --offline
 univenv init
 cp systemd/univenv-gc.service systemd/univenv-gc.timer ~/.config/systemd/user/
