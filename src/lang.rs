@@ -14,6 +14,7 @@ pub enum Lang {
     Javascript,
     Rust,
     Java,
+    R,
 }
 
 impl Lang {
@@ -23,6 +24,7 @@ impl Lang {
             "javascript" | "js" | "node" => Some(Lang::Javascript),
             "rust" | "rs" => Some(Lang::Rust),
             "java" => Some(Lang::Java),
+            "r" => Some(Lang::R),
             _ => None,
         }
     }
@@ -35,6 +37,8 @@ impl Lang {
             Lang::Javascript => "node_modules",
             Lang::Rust => "target",
             Lang::Java => "out",
+            // renv/library holds links into renv's shared cache (~/univenv/renv-cache).
+            Lang::R => "renv/library",
         }
     }
 }
@@ -46,6 +50,7 @@ impl fmt::Display for Lang {
             Lang::Javascript => "javascript",
             Lang::Rust => "rust",
             Lang::Java => "java",
+            Lang::R => "r",
         })
     }
 }
@@ -56,6 +61,8 @@ pub const MARKERS: &[(&str, Lang)] = &[
     ("jars.toml", Lang::Java),
     ("package.json", Lang::Javascript),
     ("Cargo.toml", Lang::Rust),
+    ("renv.lock", Lang::R),
+    ("DESCRIPTION", Lang::R),
     ("pyproject.toml", Lang::Python),
     ("requirements.txt", Lang::Python),
 ];

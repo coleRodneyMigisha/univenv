@@ -42,7 +42,7 @@ pub fn decide(t: &Tracked, f: &Facts, warn_days: u64, archive_days: u64) -> Opti
         Lang::Javascript if !f.pnpm_managed => {
             Some(Action::WarnOnly("npm project: run `univenv adopt --convert` (online) so it can be cleaned safely"))
         }
-        Lang::Javascript | Lang::Rust | Lang::Java => Some(Action::Clean),
+        Lang::Javascript | Lang::Rust | Lang::Java | Lang::R => Some(Action::Clean),
         Lang::Python => None, // Python is handled per package, by the pod rules
     }
 }

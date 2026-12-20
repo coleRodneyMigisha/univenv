@@ -10,6 +10,7 @@ pub mod doctor;
 pub mod gc;
 pub mod home;
 pub mod javaproj;
+pub mod rproj;
 pub mod jsproj;
 pub mod lang;
 pub mod names;

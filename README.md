@@ -11,6 +11,10 @@ One shared store for every project on this computer.
   once in `~/univenv/jars`, and `lib/` holds hard links to it (so `javac -cp "lib/*"` just works).
   `jars.lock` records each jar's sha256. `univenv run` / `univenv test` compile with every warning an
   error and run the program or its JUnit tests; idle projects lose `out/` after 30 days.
+- **R**: renv does the resolving and keeps each package version once; univenv points its cache at
+  `~/univenv/renv-cache` (`RENV_PATHS_CACHE`, written to a new project's `.Renviron`), so `renv/library` only holds links. Idle projects lose
+  the packages in `renv/library` after 30 days (renv itself stays); `univenv restore` runs
+  `renv::restore()`, offline, from the cache.
 - **Rust**: idle projects get `cargo clean` after 30 days (crates stay shared in `~/.cargo/registry`).
 - **Templates**: `univenv start` asks what you are starting and builds the skeleton from
   `~/univenv/templates/<group>/<kind>/`; `univenv template save` turns a project into a template.
@@ -18,6 +22,7 @@ One shared store for every project on this computer.
 ```zsh
 univenv start                         # new project here, from a template (menu)
 univenv new . | univenv add rich      # Python; `--lang javascript new .` for JavaScript
+univenv --lang r new .                # R: renv.lock + .Renviron; then Rscript -e 'renv::init()'
 univenv --lang java new .             # Java: jars.toml; then univenv add org.tomlj:tomlj:2.2.0 [--test]
 univenv run [ARGS] | univenv test     # Java: compile, then run main (from jars.toml) or the tests
 univenv adopt .venv                   # convert a normal venv; `adopt .` tracks a JS/Rust project

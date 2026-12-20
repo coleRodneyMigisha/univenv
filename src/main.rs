@@ -8,15 +8,15 @@ use univenv::pod::{self, PodKey};
 use univenv::project::{self, Project, ProjectFile};
 use univenv::lang::{self, Lang};
 use univenv::template::{self, Vars};
-use univenv::{adopt, doctor, dormant, gc, human_bytes, javaproj, jsproj, names, rustproj, start, tracked};
+use univenv::{adopt, doctor, dormant, gc, human_bytes, javaproj, jsproj, names, rproj, rustproj, start, tracked};
 
 #[derive(Parser)]
-#[command(name = "univenv", version, about = "One shared store for every project: Python, JavaScript, Java, Rust, and templates")]
+#[command(name = "univenv", version, about = "One shared store for every project: Python, JavaScript, Java, R, Rust, and templates")]
 struct Cli {
     /// Run as if started in this folder (like `git -C`).
     #[arg(short = 'C', long = "chdir", global = true, default_value = ".")]
     chdir: PathBuf,
-    /// The project's language, when univenv should not guess it from the files (python, javascript, rust, java).
+    /// The project's language, when univenv should not guess it from the files (python, javascript, rust, java, r).
     #[arg(long, global = true)]
     lang: Option<String>,
     #[command(subcommand)]
@@ -173,7 +173,7 @@ enum TemplateCmd {
 /// The language of the project at `here` (from --lang, or the nearest marker file) and its folder.
 fn project_lang(here: &std::path::Path, forced: Option<&str>) -> Result<Option<(PathBuf, Lang)>> {
     if let Some(l) = forced {
-        let lang = Lang::parse(l).with_context(|| format!("unknown language {l:?} (python, javascript, rust, java)"))?;
+        let lang = Lang::parse(l).with_context(|| format!("unknown language {l:?} (python, javascript, rust, java, r)"))?;
         let dir = lang::find_project(here).map(|(d, _)| d).unwrap_or_else(|| here.to_path_buf());
         return Ok(Some((dir, lang)));
     }
@@ -220,6 +220,15 @@ fn main() -> Result<()> {
             javaproj::new_project(&dir, None)?;
             tracked::track(&home, &dir, Lang::Java)?;
             println!("new Java project {}; next: univenv add group:artifact:version", dir.display());
+        }
+        Cmd::New { dir, .. } if cli.lang.as_deref().and_then(Lang::parse) == Some(Lang::R) => {
+            let dir = here.join(dir);
+            std::fs::create_dir_all(&dir)?;
+            let dir = dir.canonicalize()?;
+            rproj::new_project(&home, &dir)?;
+            tracked::track(&home, &dir, Lang::R)?;
+            println!("new R project {}; next: Rscript -e 'renv::init()' (packages are shared through {})",
+                     dir.display(), rproj::cache_dir(&home).display());
         }
         Cmd::New { dir, .. } if cli.lang.as_deref().and_then(Lang::parse) == Some(Lang::Javascript) => {
             let dir = here.join(dir);
@@ -327,6 +336,10 @@ fn main() -> Result<()> {
                     let what = l.cleanable();
                     println!("{} {} ({l}): its {what} is cleaned after {} idle days",
                              if dry_run { "would track" } else { "tracking" }, dir.display(), home.config()?.archive_days);
+                    if l == Lang::R && !dry_run && !rproj::use_cache(&home, &dir)? {
+                        println!("  your .Renviron stays as it is; to share packages, add RENV_PATHS_CACHE=\"{}\" to it",
+                                 rproj::cache_dir(&home).display());
+                    }
                     if l == Lang::Javascript && !dormant::is_pnpm_managed(&dir) {
                         println!("  npm project: univenv will only warn; `univenv adopt --convert --online` lets it clean safely");
                     }
@@ -351,7 +364,7 @@ fn main() -> Result<()> {
             println!("{:<52} {:<10} {:>9} {:>6}", "project", "language", "size", "idle");
             for t in tracked::list(&home)?.into_iter().filter(|t| !pins || t.pinned) {
                 let folder = t.lang.cleanable();
-                let size = tracked::dir_size(&t.path.join(folder));
+                let size = if t.lang == Lang::R { rproj::library_size(&t.path) } else { tracked::dir_size(&t.path.join(folder)) };
                 let idle = (now - tracked::last_used(&t)) / 86_400;
                 let flag = if t.pinned { "  pinned" } else if idle >= cfg.warn_days as i64 && size > 0 { "  <- cleaned soon" } else { "" };
                 println!("{:<52} {:<10} {:>9} {:>5}d{flag}", t.path.display(), t.lang.to_string(), human_bytes(size), idle);
@@ -431,7 +444,7 @@ fn main() -> Result<()> {
                 let folder = t.lang.cleanable();
                 let facts = dormant::Facts {
                     idle_days: (unix_now() - tracked::last_used(&t)) / 86_400,
-                    removable: tracked::dir_size(&t.path.join(folder)),
+                    removable: if t.lang == Lang::R { rproj::library_size(&t.path) } else { tracked::dir_size(&t.path.join(folder)) },
                     pnpm_managed: dormant::is_pnpm_managed(&t.path),
                 };
                 match dormant::decide(&t, &facts, cfg.warn_days, cfg.archive_days) {
@@ -453,6 +466,8 @@ fn main() -> Result<()> {
                         others += 1;
                         let freed = if t.lang == Lang::Rust {
                             rustproj::clean(&t.path)?
+                        } else if t.lang == Lang::R {
+                            rproj::clean(&t.path)?
                         } else {
                             std::fs::remove_dir_all(t.path.join(folder))?;
                             facts.removable
@@ -470,6 +485,9 @@ fn main() -> Result<()> {
             if l == Lang::Java {
                 print_java_sync(&javaproj::sync(&home, &dir, false)?);
                 println!("restored {}/lib from univenv's jar store; out/ is rebuilt by the next `univenv run` or `univenv test`", dir.display());
+            } else if l == Lang::R {
+                rproj::restore(&home, &dir)?;
+                println!("restored {}/renv/library from univenv's renv cache", dir.display());
             } else if l == Lang::Rust {
                 println!("Rust: `cargo build` in {} rebuilds target/ (offline: the crates are in ~/.cargo/registry)", dir.display());
             } else {
@@ -585,6 +603,12 @@ fn main() -> Result<()> {
                 println!("java       {}; jar store {jars} jars, {}; their lib/ folders would be {} as separate copies",
                          plural(jv.len(), "project"), human_bytes(bytes), human_bytes(separate));
             }
+            let rr: Vec<_> = all.iter().filter(|t| t.lang == Lang::R).collect();
+            if !rr.is_empty() {
+                let separate: u64 = rr.iter().map(|t| rproj::library_size(&t.path)).sum();
+                println!("r          {}; renv cache {}; their renv/library folders take {}",
+                         plural(rr.len(), "project"), human_bytes(tracked::dir_size(&rproj::cache_dir(&home))), human_bytes(separate));
+            }
             if !rs.is_empty() {
                 let tg: u64 = rs.iter().map(|t| tracked::dir_size(&t.path.join("target"))).sum();
                 println!("rust       {}; target/ folders {}", plural(rs.len(), "project"), human_bytes(tg));
@@ -645,6 +669,7 @@ fn is_python(here: &std::path::Path, forced: Option<&str>) -> Result<bool> {
 fn other_project(here: &std::path::Path, forced: Option<&str>) -> Result<(PathBuf, Lang)> {
     match project_lang(here, forced)? {
         Some((dir, Lang::Javascript)) => Ok((dir, Lang::Javascript)),
+        Some((dir, Lang::R)) => bail!("{} is an R project: use renv::install() or renv::remove() in R; univenv shares renv's cache and cleans renv/library when idle", dir.display()),
         Some((dir, Lang::Rust)) => bail!("{} is a Rust project: use `cargo add`; univenv only cleans its target/ when idle", dir.display()),
         _ => bail!("no JavaScript project here"),
     }
@@ -742,6 +767,10 @@ fn run_start(home: &Home, here: &std::path::Path, lang_arg: Option<&str>, chosen
                 }
             }
             Lang::Rust => tracked::track(home, &dir, Lang::Rust)?,
+            Lang::R => {
+                rproj::use_cache(home, &dir)?;
+                tracked::track(home, &dir, Lang::R)?;
+            }
             Lang::Java => {
                 if !dir.join(javaproj::FILE).exists() {
                     javaproj::new_project(&dir, None)?;

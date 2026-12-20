@@ -257,7 +257,7 @@ pub fn packages_of(dir: &Path, lang: Lang) -> Vec<String> {
         }
         // Rust's Cargo.toml and Java's jars.toml are copied into the template as they are, and
         // a new project resolves from them: nothing to list separately.
-        Lang::Rust | Lang::Java => vec![],
+        Lang::Rust | Lang::Java | Lang::R => vec![],
     }
 }
 

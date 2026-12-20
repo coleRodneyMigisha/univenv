@@ -1,6 +1,6 @@
 [package]
 name = "univenv"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2024"
 description = "One shared store for every project: Python packages, JavaScript (pnpm), Java jars, Rust builds, and project templates."
 
