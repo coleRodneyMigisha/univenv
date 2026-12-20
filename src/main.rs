@@ -7,7 +7,8 @@ use univenv::home::{Home, unix_now};
 use univenv::pod::{self, PodKey};
 use univenv::project::{self, Project, ProjectFile};
 use univenv::lang::{self, Lang};
-use univenv::{adopt, doctor, dormant, gc, human_bytes, jsproj, names, rustproj, tracked};
+use univenv::template::{self, Vars};
+use univenv::{adopt, doctor, dormant, gc, human_bytes, jsproj, names, rustproj, start, tracked};
 
 #[derive(Parser)]
 #[command(name = "univenv", version, about = "One shared store for every project: Python, JavaScript, Rust, and templates")]
@@ -111,6 +112,36 @@ enum Cmd {
         #[arg(default_value = ".")]
         dir: PathBuf,
     },
+    /// Start a new project here from a template (asks which one).
+    Start {
+        /// Use this template (e.g. python/ml-train) instead of asking.
+        #[arg(long)]
+        template: Option<String>,
+        /// Project name (default: the folder's name).
+        #[arg(long)]
+        name: Option<String>,
+        /// Add the template around files already in the folder (never overwrites any).
+        #[arg(long)]
+        force: bool,
+        #[arg(long, default_value = "3.14")]
+        python: String,
+        /// Allow downloading the template's packages.
+        #[arg(long)]
+        online: bool,
+    },
+    /// List, show or save project templates (~/univenv/templates).
+    Template {
+        #[command(subcommand)]
+        action: TemplateCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum TemplateCmd {
+    /// Every template, with its description.
+    List,
+    /// A template's settings and files.
+    Show { id: String },
 
 }
 
@@ -150,7 +181,12 @@ fn main() -> Result<()> {
         }
         Cmd::Init => {
             home.init()?;
-            println!("univenv home ready at {}", home.root.display());
+            let templates = template::root(&home);
+            if !templates.exists() {
+                std::fs::create_dir_all(&templates)?;
+                let _ = std::process::Command::new("git").args(["init", "-q"]).current_dir(&templates).status();
+            }
+            println!("univenv home ready at {} (templates: {})", home.root.display(), templates.display());
         }
         Cmd::New { dir, .. } if cli.lang.as_deref().and_then(Lang::parse) == Some(Lang::Javascript) => {
             let dir = here.join(dir);
@@ -430,6 +466,9 @@ fn main() -> Result<()> {
             {
                 problems.push(format!("pnpm not found ({}); night 3 installs it into ~/univenv/pnpm", jsproj::pnpm_program(&home).display()));
             }
+            for bad in template::list(&home)?.1 {
+                problems.push(format!("template {bad}"));
+            }
             if problems.is_empty() {
                 println!("all good");
             }
@@ -471,7 +510,10 @@ fn main() -> Result<()> {
         }
         Cmd::Pin { dir } => pin(&home, &here.join(dir), true)?,
         Cmd::Unpin { dir } => pin(&home, &here.join(dir), false)?,
-
+        Cmd::Start { template: chosen, name, force, python, online } => {
+            run_start(&home, &here, cli.lang.as_deref(), chosen, name, force, &python, online)?
+        }
+        Cmd::Template { action } => run_template(&home, action)?,
     }
     Ok(())
 }
@@ -499,6 +541,139 @@ fn pin(home: &Home, dir: &std::path::Path, on: bool) -> Result<()> {
         bail!("{} is not tracked (pins are for JavaScript and Rust projects: `univenv adopt {}` first)", dir.display(), dir.display());
     }
     println!("{} {}", if on { "pinned" } else { "unpinned" }, dir.display());
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_start(home: &Home, here: &std::path::Path, lang_arg: Option<&str>, chosen: Option<String>, name: Option<String>,
+             force: bool, python: &str, online: bool) -> Result<()> {
+    start::check_empty(here, force)?;
+    let (all, bad) = template::list(home)?;
+    for b in bad {
+        eprintln!("skipping broken template {b}");
+    }
+    let t = match chosen {
+        Some(id) => all.iter().find(|t| t.id == id).with_context(|| format!("no template {id:?} (see `univenv template list`)"))?,
+        None => {
+            let lang = lang_arg.map(|l| Lang::parse(l).with_context(|| format!("unknown language {l:?}"))).transpose()?;
+            start::choose(&start::offer(&all, lang), &mut std::io::stdin().lock(), &mut std::io::stdout())?
+        }
+    };
+    let display = name.unwrap_or_else(|| here.file_name().unwrap_or_default().to_string_lossy().to_string());
+    let vars = Vars { names: lang::names(&display), year: start::year_of(unix_now()).to_string(), author: start::author() };
+    let (written, skipped) = template::instantiate(t, here, &vars)?;
+    println!("{}: {} files from {}{}", here.display(), written.len(), t.id,
+             if skipped.is_empty() { String::new() } else { format!(" ({} kept as they were)", skipped.len()) });
+    let mut later = Vec::new();
+    for part in &t.file.parts {
+        let dir = here.join(&part.dir);
+        std::fs::create_dir_all(&dir)?;
+        let dir = dir.canonicalize()?;
+        match part.language {
+            Lang::Python => {
+                let mut p = Project { dir: dir.clone(), file: ProjectFile { python: python.into(), venv: ".venv".into(), requirements: vec![] } };
+                p.save()?;
+                project::sync(home, &p, false)?; // the empty venv first: that never needs the internet
+                // One package at a time: offline, an ML template's torch may be missing, and that
+                // must not stop pytest (and the smoke test) from being installed.
+                let mut missing = Vec::new();
+                for pkg in &part.packages {
+                    let before = p.file.clone();
+                    p.add_requirements(std::slice::from_ref(pkg));
+                    p.save()?;
+                    if project::sync(home, &p, online).is_err() {
+                        p.file = before;
+                        p.save()?;
+                        missing.push(pkg.clone());
+                    }
+                }
+                let have = part.packages.len() - missing.len();
+                if !part.packages.is_empty() {
+                    println!("  {} (python): {have} of {} packages installed", part.dir, part.packages.len());
+                }
+                if !missing.is_empty() {
+                    // Listed in univenv.toml anyway, so `univenv sync --online` finishes the job.
+                    p.add_requirements(&missing);
+                    p.save()?;
+                    later.push(format!("cd {} && univenv sync --online    (not available offline: {})", dir.display(), missing.join(" ")));
+                }
+            }
+            Lang::Javascript => {
+                if !dir.join("package.json").exists() {
+                    std::fs::write(dir.join("package.json"), jsproj::package_json(&vars.names.package))?;
+                }
+                tracked::track(home, &dir, Lang::Javascript)?;
+                let listed = std::fs::read_to_string(dir.join("package.json")).unwrap_or_default();
+                if listed.contains("\"dependencies\"") || listed.contains("\"devDependencies\"") {
+                    // A saved template: package.json already says which versions; install exactly those.
+                    match jsproj::pnpm(home, &dir, &["install"], online) {
+                        Ok(()) => println!("  {} (javascript): packages from package.json installed", part.dir),
+                        Err(_) => later.push(format!("cd {} && univenv sync --online", dir.display())),
+                    }
+                } else if !part.packages.is_empty() {
+                    let mut args = vec!["add"];
+                    args.extend(part.packages.iter().map(String::as_str));
+                    // All at once (fast); if that fails, one at a time, so what is in the store still arrives.
+                    let missing: Vec<&String> = if jsproj::pnpm(home, &dir, &args, online).is_ok() {
+                        vec![]
+                    } else {
+                        part.packages.iter().filter(|pk| jsproj::pnpm(home, &dir, &["add", pk.as_str()], online).is_err()).collect()
+                    };
+                    println!("  {} (javascript): {} of {} packages installed", part.dir, part.packages.len() - missing.len(), part.packages.len());
+                    if !missing.is_empty() {
+                        let m: Vec<&str> = missing.iter().map(|s| s.as_str()).collect();
+                        later.push(format!("cd {} && univenv add {} --online", dir.display(), m.join(" ")));
+                    }
+                }
+            }
+            Lang::Rust => tracked::track(home, &dir, Lang::Rust)?,
+        }
+    }
+    if !here.join(".git").exists() {
+        std::process::Command::new("git").args(["init", "-q"]).current_dir(here).status().context("cannot run git")?;
+    }
+    if !later.is_empty() {
+        println!("\nnot available offline yet; when you are online, run:");
+        for l in &later {
+            println!("  {l}");
+        }
+    }
+    if !t.file.next_steps.trim().is_empty() {
+        println!("\nnext:\n{}", template::render(t.file.next_steps.trim_end(), &vars));
+    }
+    println!("\ngit is set up; your first commit is yours: git add -A && git commit -m \"Start {}\"", vars.names.name);
+    Ok(())
+}
+
+fn run_template(home: &Home, action: TemplateCmd) -> Result<()> {
+    match action {
+        TemplateCmd::List => {
+            let (all, bad) = template::list(home)?;
+            println!("templates in {}", template::root(home).display());
+            for t in &all {
+                let langs: Vec<String> = t.file.parts.iter().map(|p| p.language.to_string()).collect();
+                println!("  {:<22} {:<20} {}", t.id, langs.join("+"), t.file.description);
+            }
+            for b in bad {
+                println!("  BROKEN {b}");
+            }
+            if all.is_empty() {
+                println!("  (none yet: night 6 adds the samples)");
+            }
+        }
+        TemplateCmd::Show { id } => {
+            let dir = template::root(home).join(&id);
+            let t = template::load(&dir, &id)?;
+            println!("{}\n{}\n", t.id, std::fs::read_to_string(dir.join(template::TEMPLATE_FILE))?);
+            for e in walkdir::WalkDir::new(&dir).min_depth(1).sort_by_file_name().into_iter().flatten() {
+                let rel = e.path().strip_prefix(&dir)?;
+                if e.file_type().is_file() && rel != std::path::Path::new(template::TEMPLATE_FILE) {
+                    println!("  {}", rel.display());
+                }
+            }
+        }
+
+    }
     Ok(())
 }
 

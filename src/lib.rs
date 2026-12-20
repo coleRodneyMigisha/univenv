@@ -15,6 +15,8 @@ pub mod names;
 pub mod pod;
 pub mod project;
 pub mod rustproj;
+pub mod start;
+pub mod template;
 pub mod tracked;
 pub mod uvcli;
 pub mod venv;
