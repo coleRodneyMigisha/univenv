@@ -7,7 +7,7 @@ use univenv::home::{Home, unix_now};
 use univenv::pod::{self, PodKey};
 use univenv::project::{self, Project, ProjectFile};
 use univenv::lang::{self, Lang};
-use univenv::{adopt, doctor, dormant, gc, human_bytes, names, rustproj, tracked};
+use univenv::{adopt, doctor, dormant, gc, human_bytes, jsproj, names, rustproj, tracked};
 
 #[derive(Parser)]
 #[command(name = "univenv", version, about = "One shared store for every project: Python, JavaScript, Rust, and templates")]
@@ -108,6 +108,16 @@ enum Cmd {
 
 }
 
+/// The language of the project at `here` (from --lang, or the nearest marker file) and its folder.
+fn project_lang(here: &std::path::Path, forced: Option<&str>) -> Result<Option<(PathBuf, Lang)>> {
+    if let Some(l) = forced {
+        let lang = Lang::parse(l).with_context(|| format!("unknown language {l:?} (python, javascript, rust)"))?;
+        let dir = lang::find_project(here).map(|(d, _)| d).unwrap_or_else(|| here.to_path_buf());
+        return Ok(Some((dir, lang)));
+    }
+    Ok(lang::find_project(here))
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let home = Home::locate();
@@ -136,7 +146,18 @@ fn main() -> Result<()> {
             home.init()?;
             println!("univenv home ready at {}", home.root.display());
         }
-
+        Cmd::New { dir, .. } if cli.lang.as_deref().and_then(Lang::parse) == Some(Lang::Javascript) => {
+            let dir = here.join(dir);
+            std::fs::create_dir_all(&dir)?;
+            let dir = dir.canonicalize()?;
+            if dir.join("package.json").exists() {
+                bail!("{} already has a package.json", dir.display());
+            }
+            let n = lang::names(&dir.file_name().unwrap_or_default().to_string_lossy());
+            std::fs::write(dir.join("package.json"), jsproj::package_json(&n.package))?;
+            tracked::track(&home, &dir, Lang::Javascript)?;
+            println!("new JavaScript project {}; next: univenv add <package>", dir.display());
+        }
         Cmd::New { dir, python } => {
             let dir = here.join(dir);
             std::fs::create_dir_all(&dir)?;
@@ -148,7 +169,13 @@ fn main() -> Result<()> {
             project::sync(&home, &p, false)?;
             println!("new project {} (Python {}); next: univenv add <package>", p.dir.display(), p.file.python);
         }
-
+        Cmd::Add { specs, online } if !is_python(&here, cli.lang.as_deref())? => {
+            let (dir, l) = other_project(&here, cli.lang.as_deref())?;
+            let mut args = vec!["add"];
+            args.extend(specs.iter().map(String::as_str));
+            jsproj::pnpm(&home, &dir, &args, online)?;
+            tracked::track(&home, &dir, l)?;
+        }
         Cmd::Add { specs, online } => {
             let mut p = Project::find(&here)?;
             let old = p.file.clone();
@@ -163,7 +190,10 @@ fn main() -> Result<()> {
                 }
             }
         }
-
+        Cmd::Remove { name, online } if !is_python(&here, cli.lang.as_deref())? => {
+            let (dir, _) = other_project(&here, cli.lang.as_deref())?;
+            jsproj::pnpm(&home, &dir, &["remove", &name], online)?;
+        }
         Cmd::Remove { name, online } => {
             let mut p = Project::find(&here)?;
             if !p.remove_requirement(&name) {
@@ -172,7 +202,11 @@ fn main() -> Result<()> {
             p.save()?;
             print_sync(&project::sync(&home, &p, online)?);
         }
-
+        Cmd::Sync { online } if !is_python(&here, cli.lang.as_deref())? => {
+            let (dir, l) = other_project(&here, cli.lang.as_deref())?;
+            jsproj::pnpm(&home, &dir, &["install"], online)?;
+            tracked::track(&home, &dir, l)?;
+        }
         Cmd::Sync { online } => print_sync(&project::sync(&home, &Project::find(&here)?, online)?),
         Cmd::Adopt { path, dry_run } if !here.join(&path).join("pyvenv.cfg").exists() => {
             let dir = here.join(&path).canonicalize().with_context(|| format!("{} does not exist", path.display()))?;
@@ -357,7 +391,18 @@ fn main() -> Result<()> {
             println!("purged {} archive(s), {}", gone.len(), human_bytes(total));
         }
         Cmd::Doctor { verify } => {
-            let problems = doctor::doctor(&home, verify)?;
+            let mut problems = doctor::doctor(&home, verify)?;
+            let tracked_all = tracked::list(&home)?;
+            for t in &tracked_all {
+                if !t.path.is_dir() {
+                    problems.push(format!("tracked project {} no longer exists: `univenv forget {}`", t.path.display(), t.path.display()));
+                }
+            }
+            if tracked_all.iter().any(|t| t.lang == Lang::Javascript)
+                && std::process::Command::new(jsproj::pnpm_program(&home)).arg("--version").output().map(|o| !o.status.success()).unwrap_or(true)
+            {
+                problems.push(format!("pnpm not found ({}); night 3 installs it into ~/univenv/pnpm", jsproj::pnpm_program(&home).display()));
+            }
             if problems.is_empty() {
                 println!("all good");
             }
@@ -377,7 +422,18 @@ fn main() -> Result<()> {
             if s.without_univenv > s.store_bytes {
                 println!("saving     {}", human_bytes(s.without_univenv - s.store_bytes));
             }
-
+            let all = tracked::list(&home)?;
+            let js: Vec<_> = all.iter().filter(|t| t.lang == Lang::Javascript).collect();
+            let rs: Vec<_> = all.iter().filter(|t| t.lang == Lang::Rust).collect();
+            if !js.is_empty() {
+                let nm: u64 = js.iter().map(|t| tracked::dir_size(&t.path.join("node_modules"))).sum();
+                println!("javascript {}; pnpm store {}; their node_modules would be {} as separate copies",
+                         plural(js.len(), "project"), human_bytes(tracked::dir_size(&jsproj::store_dir(&home))), human_bytes(nm));
+            }
+            if !rs.is_empty() {
+                let tg: u64 = rs.iter().map(|t| tracked::dir_size(&t.path.join("target"))).sum();
+                println!("rust       {}; target/ folders {}", plural(rs.len(), "project"), human_bytes(tg));
+            }
         }
         Cmd::Forget { dir } => {
             let dir = here.join(dir);
@@ -391,6 +447,23 @@ fn main() -> Result<()> {
 
     }
     Ok(())
+}
+
+fn plural(n: usize, word: &str) -> String {
+    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
+}
+
+fn is_python(here: &std::path::Path, forced: Option<&str>) -> Result<bool> {
+    Ok(matches!(project_lang(here, forced)?, None | Some((_, Lang::Python))))
+}
+
+/// The JavaScript project at `here` (Rust has no packages for univenv to add).
+fn other_project(here: &std::path::Path, forced: Option<&str>) -> Result<(PathBuf, Lang)> {
+    match project_lang(here, forced)? {
+        Some((dir, Lang::Javascript)) => Ok((dir, Lang::Javascript)),
+        Some((dir, Lang::Rust)) => bail!("{} is a Rust project: use `cargo add`; univenv only cleans its target/ when idle", dir.display()),
+        _ => bail!("no JavaScript project here"),
+    }
 }
 
 fn pin(home: &Home, dir: &std::path::Path, on: bool) -> Result<()> {

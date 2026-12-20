@@ -9,6 +9,7 @@ pub mod dormant;
 pub mod doctor;
 pub mod gc;
 pub mod home;
+pub mod jsproj;
 pub mod lang;
 pub mod names;
 pub mod pod;
