@@ -1,46 +1,35 @@
 # univenv
 
-One shared store of Python packages for every project on this computer. Each package version is kept once in
-`~/univenv/store`; a project's `.venv` holds only a `.pth` file that points at the versions it uses, and
-packages nobody has imported for 30 days are archived. JavaScript and Rust projects can be tracked too.
+One shared store for every project on this computer.
 
-## Install
+- **Python**: packages live once in `~/univenv/store` as versioned pods; each project's `.venv` only
+  links to them. uv resolves versions. Pods nobody imports for 30 days are archived (warning at 25).
+- **JavaScript**: pnpm with univenv's store (`~/univenv/pnpm-store`): every package version once on
+  disk, hard-linked into each project. Idle pnpm projects lose `node_modules` after 30 days;
+  `univenv restore` brings it back offline.
+- **Java**: `jars.toml` lists a project's libraries; Coursier resolves the versions, every jar is kept
+  once in `~/univenv/jars`, and `lib/` holds hard links to it (so `javac -cp "lib/*"` just works).
+  `jars.lock` records each jar's sha256. `univenv run` / `univenv test` compile with every warning an
+  error and run the program or its JUnit tests; idle projects lose `out/` after 30 days.
+- **Rust**: idle projects get `cargo clean` after 30 days (crates stay shared in `~/.cargo/registry`).
+- **Templates**: `univenv start` asks what you are starting and builds the skeleton from
+  `~/univenv/templates/<group>/<kind>/`; `univenv template save` turns a project into a template.
 
 ```zsh
-cargo install --path . --offline
-univenv init
-cp systemd/univenv-gc.service systemd/univenv-gc.timer ~/.config/systemd/user/
-systemctl --user daemon-reload && systemctl --user enable --now univenv-gc.timer
+univenv start                         # new project here, from a template (menu)
+univenv new . | univenv add rich      # Python; `--lang javascript new .` for JavaScript
+univenv --lang java new .             # Java: jars.toml; then univenv add org.tomlj:tomlj:2.2.0 [--test]
+univenv run [ARGS] | univenv test     # Java: compile, then run main (from jars.toml) or the tests
+univenv adopt .venv                   # convert a normal venv; `adopt .` tracks a JS/Rust project
+univenv adopt . --convert --online    # npm project -> pnpm + univenv's store (rolls back on failure)
+univenv ls [--pods | --tracked | --pins]
+univenv gc [--dry-run]                # warn / archive / clean what is idle
+univenv pin .  | univenv unpin .      # never clean this project
+univenv restore                       # bring back what gc archived or cleaned (offline)
+univenv template list | show ID | save ID [--name NAME] [--description TEXT]
+univenv stats | univenv doctor
 ```
 
-## Commands
-
-| Command | What it does |
-|---|---|
-| `univenv scan <venv>` | list what a venv contains |
-| `univenv init` | create `~/univenv` |
-| `univenv new <dir>` / `add <pkg>` / `remove <pkg>` / `sync` | projects |
-| `univenv ls`, `ls --pods`, `why <pkg>` | what is where, idle days, who uses which version |
-| `univenv gc` / `restore` / `purge` | warn at 25 idle days, archive at 30, bring back, delete for good |
-| `univenv adopt <venv>` | convert an existing venv in place, with automatic rollback |
-| `univenv doctor [--verify]` / `stats` / `forget` | health checks, file hashes, space report |
-| `univenv adopt <project folder>` | start tracking a JavaScript or Rust project (no cleaning yet) |
-| `univenv ls --tracked` / `--pins` | the tracked projects, their build folder size and idle days |
-| `univenv pin` / `unpin` | mark a tracked project as never to be cleaned |
-| `--lang <python\|javascript\|rust>` | say the language when the files do not |
-
-## Where things live
-
-`~/univenv/store` (pods), `archive`, `usage` (last-import markers), `config.toml`, `projects.toml`, `tracked.toml`.
-
-## Known limitations
-
-| Limitation | Why | What to do |
-|---|---|---|
-| A venv that another venv borrows from (a `.pth` pointing at its site-packages) must not be adopted | Python does not read `.pth` files inside folders added by a `.pth` file, so the borrower loses the packages | check for such files before adopting |
-| `univenv sync` on an adopted venv re-resolves its pinned versions through uv | adopted packages came from pip, not uv's cache | use `univenv restore` offline, `sync --online` when connected |
-| `pip install` inside an adopted venv puts the package in the venv, not the store | adopted venvs keep their pip | use `univenv new` and `add` for new projects |
-| A program killed with `kill -9` does not record its imports | the hook runs at normal exit | the next normal run records them |
-| Data files outside site-packages are not moved into pods | pods hold only importable code | they stay in the venv |
-| `abi3` wheels are not shared across Python versions | deliberately conservative | small waste, never a wrong binary |
-| Packages without a RECORD file cannot be adopted | RECORD is the only safe list of a package's files | reinstall them with uv |
+pnpm never runs packages' install scripts unless you approve them (`pnpm approve-builds` in the
+project). Python packages offline: add `--find-links` folders to `uv_args` in `~/univenv/config.toml`.
+Java libraries offline: whatever is in `~/univenv/coursier-cache`; `--online` lets Coursier download.

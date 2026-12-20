@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use walkdir::WalkDir;
 
 use crate::home::{Home, write_atomic};
 
@@ -336,6 +337,100 @@ pub fn remove(dir: &Path, name: &str) -> Result<bool> {
     Ok(true)
 }
 
+// ---------- Building and running ----------
+
+/// The classpath: the compiled classes, then the jars from the lock (main only, or main + test).
+pub fn classpath(dir: &Path, lock: &Lock, classes: &[&str], with_test: bool) -> String {
+    let mut parts: Vec<String> = classes.iter().map(|c| dir.join(c).display().to_string()).collect();
+    parts.extend(lock.files(with_test).iter().map(|f| dir.join("lib").join(f).display().to_string()));
+    parts.join(":")
+}
+
+fn java_sources(root: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = WalkDir::new(root)
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().extension().is_some_and(|x| x == "java"))
+        .map(|e| e.into_path())
+        .collect();
+    v.sort();
+    v
+}
+
+fn javac(dir: &Path, src: &str, out: &str, cp: &str) -> Result<()> {
+    let sources = java_sources(&dir.join(src));
+    if sources.is_empty() {
+        bail!("no .java files under {}", dir.join(src).display());
+    }
+    let out_dir = dir.join(out);
+    if out_dir.exists() {
+        fs::remove_dir_all(&out_dir)?;
+    }
+    fs::create_dir_all(&out_dir)?;
+    let status = Command::new("javac")
+        .args(["-Xlint:all", "-Werror", "-d"])
+        .arg(&out_dir)
+        .arg("-cp")
+        .arg(cp)
+        .args(&sources)
+        .status()
+        .context("cannot run javac; is a JDK installed?")?;
+    if !status.success() {
+        bail!("javac failed (the errors are above)");
+    }
+    Ok(())
+}
+
+/// Compile src/main/java (and, for tests, src/test/java) with every warning an error.
+pub fn compile(home: &Home, dir: &Path, with_test: bool) -> Result<Lock> {
+    sync(home, dir, false)?;
+    let lock = load_lock(dir)?.unwrap_or_default();
+    javac(dir, "src/main/java", "out/classes", &classpath(dir, &lock, &[], false))?;
+    if with_test {
+        javac(dir, "src/test/java", "out/test", &classpath(dir, &lock, &["out/classes"], true))?;
+    }
+    Ok(lock)
+}
+
+/// `univenv run`: compile, then start the `main` class from jars.toml with the given arguments.
+pub fn run(home: &Home, dir: &Path, args: &[String]) -> Result<i32> {
+    let main = load(dir)?.main.context("jars.toml has no `main = \"package.Class\"` line: which class should run?")?;
+    let lock = compile(home, dir, false)?;
+    let status = Command::new("java")
+        .arg("--enable-native-access=ALL-UNNAMED")
+        .arg("-cp")
+        .arg(classpath(dir, &lock, &["out/classes"], false))
+        .arg(&main)
+        .args(args)
+        .status()?;
+    Ok(status.code().unwrap_or(1))
+}
+
+/// `univenv test`: compile everything, then let JUnit's console launcher find and run the tests.
+pub fn test(home: &Home, dir: &Path, args: &[String]) -> Result<i32> {
+    let lock = compile(home, dir, true)?;
+    let console = lock
+        .jar
+        .iter()
+        .find(|j| j.coord.contains(":junit-platform-console-standalone:"))
+        .context("no JUnit console in jars.toml: univenv add --test org.junit.platform:junit-platform-console-standalone:6.1.3")?;
+    let others: Vec<&Locked> = lock.jar.iter().filter(|j| j.file != console.file).collect();
+    let mut cp = vec![dir.join("out/classes").display().to_string(), dir.join("out/test").display().to_string()];
+    cp.extend(others.iter().map(|j| dir.join("lib").join(&j.file).display().to_string()));
+    let status = Command::new("java")
+        .arg("--enable-native-access=ALL-UNNAMED")
+        .arg("-jar")
+        .arg(dir.join("lib").join(&console.file))
+        .args(["execute", "--class-path"])
+        .arg(cp.join(":"))
+        .arg("--scan-class-path")
+        .arg(dir.join("out/test"))
+        .args(["--disable-banner", "--details=summary", "--details-theme=ascii"])
+        .args(args)
+        .status()?;
+    Ok(status.code().unwrap_or(1))
+}
+
 /// A new Java project: an empty jars.toml (refuses to overwrite one) and lib/.
 pub fn new_project(dir: &Path, main: Option<String>) -> Result<()> {
     if dir.join(FILE).exists() {
@@ -344,6 +439,18 @@ pub fn new_project(dir: &Path, main: Option<String>) -> Result<()> {
     save(dir, &JarsFile { main, ..Default::default() })?;
     fs::create_dir_all(dir.join("lib"))?;
     Ok(())
+}
+
+/// Store statistics: (jars, bytes). Each jar is on disk once, whatever number of projects link it.
+pub fn store_stats(home: &Home) -> (usize, u64) {
+    let (mut n, mut bytes) = (0, 0);
+    for e in WalkDir::new(store(home)).into_iter().filter_map(|e| e.ok()) {
+        if let (true, Ok(m)) = (e.file_type().is_file(), e.metadata()) {
+            n += 1;
+            bytes += m.len();
+        }
+    }
+    (n, bytes)
 }
 
 #[cfg(test)]
@@ -386,4 +493,17 @@ mod tests {
         assert!(load(&d).unwrap().deps.is_empty());
     }
 
+    #[test]
+    fn classpath_order() {
+        let lock = Lock {
+            source: String::new(),
+            jar: vec![
+                Locked { coord: "a:b:1".into(), file: "b-1.jar".into(), scope: "main".into(), sha256: String::new() },
+                Locked { coord: "a:t:1".into(), file: "t-1.jar".into(), scope: "test".into(), sha256: String::new() },
+            ],
+        };
+        let d = Path::new("/p");
+        assert_eq!(classpath(d, &lock, &["out/classes"], false), "/p/out/classes:/p/lib/b-1.jar");
+        assert_eq!(classpath(d, &lock, &[], true), "/p/lib/b-1.jar:/p/lib/t-1.jar");
+    }
 }

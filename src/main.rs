@@ -132,6 +132,16 @@ enum Cmd {
         #[arg(long)]
         online: bool,
     },
+    /// Java: compile (every warning an error) and run the `main` class from jars.toml.
+    Run {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Java: compile the program and its tests, then run the tests with JUnit.
+    Test {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// List, show or save project templates (~/univenv/templates).
     Template {
         #[command(subcommand)]
@@ -457,7 +467,10 @@ fn main() -> Result<()> {
         }
         Cmd::Restore { keys } if keys.is_empty() && !is_python(&here, cli.lang.as_deref()).unwrap_or(true) => {
             let (dir, l) = project_lang(&here, cli.lang.as_deref())?.context("no project here")?;
-            if l == Lang::Rust {
+            if l == Lang::Java {
+                print_java_sync(&javaproj::sync(&home, &dir, false)?);
+                println!("restored {}/lib from univenv's jar store; out/ is rebuilt by the next `univenv run` or `univenv test`", dir.display());
+            } else if l == Lang::Rust {
                 println!("Rust: `cargo build` in {} rebuilds target/ (offline: the crates are in ~/.cargo/registry)", dir.display());
             } else {
                 jsproj::pnpm(&home, &dir, &["install"], false)?;
@@ -507,6 +520,34 @@ fn main() -> Result<()> {
             {
                 problems.push(format!("pnpm not found ({}); night 3 installs it into ~/univenv/pnpm", jsproj::pnpm_program(&home).display()));
             }
+            if tracked_all.iter().any(|t| t.lang == Lang::Java) {
+                for (tool, arg) in [("java", "-version"), ("javac", "-version")] {
+                    if std::process::Command::new(tool).arg(arg).output().map(|o| !o.status.success()).unwrap_or(true) {
+                        problems.push(format!("{tool} not found: Java projects need a JDK (sudo apt install openjdk-25-jdk)"));
+                    }
+                }
+                let cs = javaproj::cs_program(&home);
+                if std::process::Command::new(&cs).arg("version").output().map(|o| !o.status.success()).unwrap_or(true) {
+                    problems.push(format!("Coursier not found ({}); part 3's night 1 installs it into ~/univenv/coursier", cs.display()));
+                }
+                for t in tracked_all.iter().filter(|t| t.lang == Lang::Java && t.path.is_dir()) {
+                    match javaproj::load_lock(&t.path) {
+                        Ok(Some(lock)) => {
+                            for j in &lock.jar {
+                                let c = javaproj::Coord::parse(&j.coord)?;
+                                let stored = javaproj::store_path(&home, &c, &j.file);
+                                if !stored.exists() {
+                                    problems.push(format!("{}: {} is missing from the jar store (`univenv sync` there)", t.path.display(), j.coord));
+                                } else if verify && javaproj::file_sha256(&stored)? != j.sha256 {
+                                    problems.push(format!("{} does not match its sha256 in {}", stored.display(), t.path.join(javaproj::LOCK).display()));
+                                }
+                            }
+                        }
+                        Ok(None) => problems.push(format!("{} has no {} yet: `univenv sync` there", t.path.display(), javaproj::LOCK)),
+                        Err(e) => problems.push(format!("{}: {e}", t.path.display())),
+                    }
+                }
+            }
             for bad in template::list(&home)?.1 {
                 problems.push(format!("template {bad}"));
             }
@@ -537,6 +578,13 @@ fn main() -> Result<()> {
                 println!("javascript {}; pnpm store {}; their node_modules would be {} as separate copies",
                          plural(js.len(), "project"), human_bytes(tracked::dir_size(&jsproj::store_dir(&home))), human_bytes(nm));
             }
+            let jv: Vec<_> = all.iter().filter(|t| t.lang == Lang::Java).collect();
+            if !jv.is_empty() {
+                let (jars, bytes) = javaproj::store_stats(&home);
+                let separate: u64 = jv.iter().map(|t| tracked::dir_size(&t.path.join("lib"))).sum();
+                println!("java       {}; jar store {jars} jars, {}; their lib/ folders would be {} as separate copies",
+                         plural(jv.len(), "project"), human_bytes(bytes), human_bytes(separate));
+            }
             if !rs.is_empty() {
                 let tg: u64 = rs.iter().map(|t| tracked::dir_size(&t.path.join("target"))).sum();
                 println!("rust       {}; target/ folders {}", plural(rs.len(), "project"), human_bytes(tg));
@@ -555,6 +603,14 @@ fn main() -> Result<()> {
             run_start(&home, &here, cli.lang.as_deref(), chosen, name, force, &python, online)?
         }
         Cmd::Template { action } => run_template(&home, &here, action)?,
+        Cmd::Run { args } => {
+            let dir = java_dir(&here, cli.lang.as_deref())?.context("`univenv run` is for Java projects: no jars.toml here or above")?;
+            std::process::exit(javaproj::run(&home, &dir, &args)?);
+        }
+        Cmd::Test { args } => {
+            let dir = java_dir(&here, cli.lang.as_deref())?.context("`univenv test` is for Java projects: no jars.toml here or above")?;
+            std::process::exit(javaproj::test(&home, &dir, &args)?);
+        }
     }
     Ok(())
 }
@@ -686,7 +742,21 @@ fn run_start(home: &Home, here: &std::path::Path, lang_arg: Option<&str>, chosen
                 }
             }
             Lang::Rust => tracked::track(home, &dir, Lang::Rust)?,
-            Lang::Java => tracked::track(home, &dir, Lang::Java)?,
+            Lang::Java => {
+                if !dir.join(javaproj::FILE).exists() {
+                    javaproj::new_project(&dir, None)?;
+                }
+                tracked::track(home, &dir, Lang::Java)?;
+                let result = if part.packages.is_empty() {
+                    javaproj::sync(home, &dir, online)
+                } else {
+                    javaproj::add(home, &dir, &part.packages, false, online)
+                };
+                match result {
+                    Ok(r) => println!("  {} (java): {} in lib/", part.dir, plural(r.linked, "jar")),
+                    Err(_) => later.push(format!("cd {} && univenv sync --online", dir.display())),
+                }
+            }
         }
     }
     if !here.join(".git").exists() {
