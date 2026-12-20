@@ -142,7 +142,19 @@ enum TemplateCmd {
     List,
     /// A template's settings and files.
     Show { id: String },
-
+    /// Turn this project into a template called ID (e.g. python/my-ml).
+    Save {
+        id: String,
+        #[arg(long, default_value = "my template")]
+        description: String,
+        /// Replace an existing template with that ID.
+        #[arg(long)]
+        force: bool,
+        /// The project's name as used in its code, when it differs from the folder's name
+        /// (e.g. --name otuuse): this name becomes {{name}}/{{module}}/{{package}}.
+        #[arg(long)]
+        name: Option<String>,
+    },
 }
 
 /// The language of the project at `here` (from --lang, or the nearest marker file) and its folder.
@@ -513,7 +525,7 @@ fn main() -> Result<()> {
         Cmd::Start { template: chosen, name, force, python, online } => {
             run_start(&home, &here, cli.lang.as_deref(), chosen, name, force, &python, online)?
         }
-        Cmd::Template { action } => run_template(&home, action)?,
+        Cmd::Template { action } => run_template(&home, &here, action)?,
     }
     Ok(())
 }
@@ -645,7 +657,7 @@ fn run_start(home: &Home, here: &std::path::Path, lang_arg: Option<&str>, chosen
     Ok(())
 }
 
-fn run_template(home: &Home, action: TemplateCmd) -> Result<()> {
+fn run_template(home: &Home, here: &std::path::Path, action: TemplateCmd) -> Result<()> {
     match action {
         TemplateCmd::List => {
             let (all, bad) = template::list(home)?;
@@ -672,7 +684,31 @@ fn run_template(home: &Home, action: TemplateCmd) -> Result<()> {
                 }
             }
         }
-
+        TemplateCmd::Save { id, description, force, name } => {
+            if id.split('/').count() != 2 || id.split('/').any(|s| s.is_empty() || s.starts_with('.')) {
+                bail!("a template id is GROUP/KIND, e.g. python/my-ml");
+            }
+            let dest = template::root(home).join(&id);
+            if force && dest.exists() {
+                std::fs::remove_dir_all(&dest)?;
+            }
+            let src = lang::find_project(here).map(|(d, _)| d).unwrap_or_else(|| here.to_path_buf());
+            let src = if template::guess_parts(here).len() > 1 { here.to_path_buf() } else { src };
+            let n = lang::names(&name.unwrap_or_else(|| src.file_name().unwrap_or_default().to_string_lossy().to_string()));
+            let r = template::save(&src, &dest, &n, &description)?;
+            println!("saved {} as template {id} ({} files):", src.display(), r.kept.len());
+            for k in &r.kept {
+                println!("  kept      {}", k.display());
+            }
+            for (p, why) in &r.left_out {
+                println!("  left out  {}  ({why})", p.display());
+            }
+            for (p, n) in &r.replaced {
+                println!("  renamed   {} ({n} place(s) now use placeholders)", p.display());
+            }
+            println!("check it, edit {}/template.toml, then: git -C {} add -A && git -C {} commit -m \"Template {id}\"",
+                     dest.display(), template::root(home).display(), template::root(home).display());
+        }
     }
     Ok(())
 }
