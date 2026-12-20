@@ -1,0 +1,16 @@
+description = "Full-stack web app: FastAPI backend in backend/ and React (Vite) frontend in frontend/, with a Render config."
+next_steps = """
+Backend: cd backend, copy .env.example to .env, then run .venv/bin/uvicorn app.main:app --reload
+Frontend: cd frontend, then run pnpm dev
+Tests: backend python -m pytest; frontend pnpm test
+"""
+
+[[part]]
+dir = "backend"
+language = "python"
+packages = ["pytest", "fastapi", "uvicorn", "sqlalchemy", "pydantic", "python-dotenv", "httpx"]
+
+[[part]]
+dir = "frontend"
+language = "javascript"
+packages = ["react", "react-dom", "vite", "@vitejs/plugin-react"]

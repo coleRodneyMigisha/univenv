@@ -38,3 +38,9 @@ univenv stats | univenv doctor
 pnpm never runs packages' install scripts unless you approve them (`pnpm approve-builds` in the
 project). Python packages offline: add `--find-links` folders to `uv_args` in `~/univenv/config.toml`.
 Java libraries offline: whatever is in `~/univenv/coursier-cache`; `--online` lets Coursier download.
+
+## Tests
+
+`scripts/check.sh` runs the unit tests and every integration check in `tests/`, with the small fixtures they
+need in `tests/fixtures` (fake wheels, fake npm packages, the sample templates). It also needs `uv`, pnpm in
+`~/univenv/pnpm` and Coursier in `~/univenv/coursier`. `cargo test --lib` alone needs nothing.

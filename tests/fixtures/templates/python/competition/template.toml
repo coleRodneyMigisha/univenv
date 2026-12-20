@@ -1,0 +1,11 @@
+description = "Zindi or Kaggle competition project: features, stdlib CV splits, timestamped submissions."
+next_steps = """
+Put Train.csv, Test.csv and SampleSubmission.csv into data/raw/.
+Run the tests: python -m pytest   (with the project venv active)
+Write a submission with src/{{module}}/submit.py (see its docstring).
+"""
+
+[[part]]
+dir = "."
+language = "python"
+packages = ["pytest", "pandas", "numpy", "scikit-learn", "matplotlib"]

@@ -1,0 +1,8 @@
+# The libraries this Java project uses. `univenv add group:artifact:version [--test]` edits
+# this file; after editing it by hand, run `univenv sync`.
+main = "{{module}}.Main"
+
+[deps]
+
+[test]
+"org.junit.platform:junit-platform-console-standalone" = "6.1.3"

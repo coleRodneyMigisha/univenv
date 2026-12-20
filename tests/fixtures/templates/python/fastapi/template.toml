@@ -1,0 +1,12 @@
+description = "FastAPI backend with SQLAlchemy, pydantic schemas, settings from env vars and a Dockerfile."
+next_steps = """
+Copy .env.example to .env and check the values.
+Run the API: uvicorn app.main:app --reload   (with the project venv active)
+Open http://localhost:8000/docs for the interactive API page.
+Run the tests: python -m pytest
+"""
+
+[[part]]
+dir = "."
+language = "python"
+packages = ["pytest", "fastapi", "uvicorn", "sqlalchemy", "pydantic", "python-dotenv", "httpx"]

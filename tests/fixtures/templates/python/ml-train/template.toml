@@ -1,0 +1,11 @@
+description = "PyTorch training project with config file, checkpoints, runs and evaluation."
+next_steps = """
+Train:         PYTHONPATH=src python -m {{module}}.train
+Evaluate:      PYTHONPATH=src python -m {{module}}.evaluate models/<checkpoint>.pt
+Run the tests: python -m pytest   (with the project venv active)
+"""
+
+[[part]]
+dir = "."
+language = "python"
+packages = ["pytest", "torch", "numpy", "matplotlib"]

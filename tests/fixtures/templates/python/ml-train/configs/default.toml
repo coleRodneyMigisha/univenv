@@ -1,0 +1,7 @@
+# Settings for one training run. Change values here, not in the code.
+epochs = 5          # how many passes over the training data
+batch_size = 32     # examples per step
+lr = 0.001          # learning rate
+seed = 42           # makes runs repeatable
+data_dir = "data"   # where data lives
+model_dir = "models" # where checkpoints are saved

@@ -1,0 +1,17 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+
+# Secrets
+.env
+
+# Data, models and outputs: kept out of git, but keep the folders
+data/raw/*
+data/processed/*
+models/*
+runs/*
+results/*
+!**/.gitkeep

@@ -1,0 +1,4 @@
+# compiled classes: univenv run / univenv test make them again
+out/
+# the jars: univenv sync brings them back from jars.lock
+lib/

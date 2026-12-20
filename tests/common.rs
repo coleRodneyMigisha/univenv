@@ -1,4 +1,4 @@
-// Shared helpers for the univenv day checks (copied into your tests/ folder by check_day.sh).
+// Shared helpers for the univenv day checks (run them with scripts/check.sh).
 #![allow(dead_code)]
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,7 +14,7 @@ pub fn temp_dir(tag: &str) -> PathBuf {
 
 /// The folder of fake wheels shipped with the package (check_day.sh sets this variable).
 pub fn wheels() -> PathBuf {
-    PathBuf::from(std::env::var("UNIVENV_CHECK_WHEELS").expect("run the checks with check_day.sh"))
+    PathBuf::from(std::env::var("UNIVENV_CHECK_WHEELS").expect("scripts/check.sh"))
 }
 
 /// A univenv home whose uv only looks at the fake wheels (never the internet, never your cache).
@@ -69,9 +69,9 @@ pub fn age(path: &Path, days: u64) {
 
 // ---- part 2 helpers ---------------------------------------------------------------------------
 
-/// The tiny made-up npm packages shipped with part 2 (check_night.sh sets this variable).
+/// The tiny made-up npm packages shipped with part 2 (scripts/check.sh sets this variable).
 pub fn npm_fixture(name: &str) -> PathBuf {
-    PathBuf::from(std::env::var("UNIVENV_CHECK_NPM").expect("run the checks with check_night.sh")).join(format!("{name}-1.0.0.tgz"))
+    PathBuf::from(std::env::var("UNIVENV_CHECK_NPM").expect("scripts/check.sh")).join(format!("{name}-1.0.0.tgz"))
 }
 
 /// A minimal Rust project (no dependencies) with a fake build in target/.
@@ -108,7 +108,7 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
 /// offline cache (no copy, no download), so a check can never change your ~/univenv.
 pub fn java_home(tag: &str) -> PathBuf {
     let home = check_home(tag);
-    let src = std::env::var("UNIVENV_CHECK_COURSIER_CACHE").expect("run the checks with check_night.sh");
+    let src = std::env::var("UNIVENV_CHECK_COURSIER_CACHE").expect("scripts/check.sh");
     let ok = Command::new("cp").args(["-al", &src]).arg(home.join("coursier-cache")).status().unwrap().success();
     assert!(ok, "could not link the offline Coursier cache");
     home

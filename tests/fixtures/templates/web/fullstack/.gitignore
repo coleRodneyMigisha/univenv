@@ -1,0 +1,14 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+*.db
+
+# Node
+node_modules/
+dist/
+
+# Secrets
+.env

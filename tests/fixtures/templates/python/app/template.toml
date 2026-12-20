@@ -1,0 +1,10 @@
+description = "A general Python command-line tool with tests, docs and scripts folders."
+next_steps = """
+Run the tool:  PYTHONPATH=src python -m {{module}} --name World
+Run the tests: python -m pytest   (with the project venv active)
+"""
+
+[[part]]
+dir = "."
+language = "python"
+packages = ["pytest"]

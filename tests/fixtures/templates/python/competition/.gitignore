@@ -1,0 +1,15 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+
+# Secrets
+.env
+
+# Competition data and outputs: kept out of git, but keep the folders
+data/raw/*
+data/processed/*
+submissions/*
+!**/.gitkeep

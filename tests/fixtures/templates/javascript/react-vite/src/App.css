@@ -1,0 +1,12 @@
+/* Basic layout. Change these styles to suit your app. */
+main {
+  max-width: 480px;
+  margin: 3rem auto;
+  font-family: system-ui, sans-serif;
+}
+
+input {
+  width: 100%;
+  padding: 0.5rem;
+  font-size: 1rem;
+}

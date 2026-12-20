@@ -32,7 +32,7 @@ fn night6_save_a_project_as_a_template() {
 #[test]
 fn night6_samples_all_load() {
     let home = check_home("n6s");
-    let samples = std::path::PathBuf::from(std::env::var("UNIVENV_CHECK_TEMPLATES").expect("run with check_night.sh"));
+    let samples = std::path::PathBuf::from(std::env::var("UNIVENV_CHECK_TEMPLATES").expect("scripts/check.sh"));
     copy_dir(&samples, &home.join("templates"));
     let (ok, out) = univenv(&home, &home, &["template", "list"]);
     assert!(ok && !out.contains("BROKEN"), "{out}");

@@ -1,0 +1,11 @@
+description = "Rust app with a library crate, a thin binary, an integration test and a Makefile."
+next_steps = """
+Build and run:  cargo run -- World   (or make build)
+Run the tests:  cargo test           (or make test)
+Record choices in DECISIONS.md as you go.
+"""
+
+[[part]]
+dir = "."
+language = "rust"
+packages = []

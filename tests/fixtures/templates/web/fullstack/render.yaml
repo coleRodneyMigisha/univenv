@@ -1,0 +1,24 @@
+# Render blueprint: one backend web service and one static frontend site.
+# Replace the URLs below with your own service names once Render assigns them.
+services:
+  - type: web
+    name: {{package}}-backend
+    runtime: python
+    rootDir: backend
+    buildCommand: pip install fastapi uvicorn sqlalchemy pydantic python-dotenv
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: DATABASE_URL
+        value: sqlite:///./app.db
+      - key: CORS_ORIGINS
+        value: https://{{package}}-frontend.onrender.com
+
+  - type: web
+    name: {{package}}-frontend
+    runtime: static
+    rootDir: frontend
+    buildCommand: pnpm install && pnpm build
+    staticPublishPath: ./dist
+    envVars:
+      - key: VITE_API_URL
+        value: https://{{package}}-backend.onrender.com

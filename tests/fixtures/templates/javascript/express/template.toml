@@ -1,0 +1,12 @@
+description = "Express API server with CORS, JSON body parsing, a health check and an items route."
+next_steps = """
+Copy .env.example to .env and check PORT and CORS_ORIGINS.
+Start the server: npm start   (or npm run dev to restart on file changes)
+Check it: http://localhost:3000/health
+Run the tests: npm test
+"""
+
+[[part]]
+dir = "."
+language = "javascript"
+packages = ["express", "cors"]
