@@ -107,6 +107,8 @@ pub fn last_build(dir: &Path, lang: Lang) -> i64 {
             .map(|rd| rd.flatten().filter_map(|e| mtime(&e.path().join(".cargo-lock"))).max().unwrap_or(0))
             .unwrap_or(0),
         Lang::Javascript => mtime(&dir.join("node_modules/.modules.yaml")).unwrap_or(0),
+        // javac rewrites out/classes on every build (univenv run, univenv test, build.sh).
+        Lang::Java => mtime(&dir.join("out/classes")).unwrap_or(0),
         Lang::Python => 0,
     }
 }

@@ -13,6 +13,7 @@ pub enum Lang {
     Python,
     Javascript,
     Rust,
+    Java,
 }
 
 impl Lang {
@@ -21,7 +22,19 @@ impl Lang {
             "python" | "py" => Some(Lang::Python),
             "javascript" | "js" | "node" => Some(Lang::Javascript),
             "rust" | "rs" => Some(Lang::Rust),
+            "java" => Some(Lang::Java),
             _ => None,
+        }
+    }
+
+    /// The folder univenv may delete when the project is idle, because it can be rebuilt offline:
+    /// node_modules (pnpm's store), target/ (cargo's registry), out/ (javac, from lib/).
+    pub fn cleanable(self) -> &'static str {
+        match self {
+            Lang::Python => ".venv",
+            Lang::Javascript => "node_modules",
+            Lang::Rust => "target",
+            Lang::Java => "out",
         }
     }
 }
@@ -32,6 +45,7 @@ impl fmt::Display for Lang {
             Lang::Python => "python",
             Lang::Javascript => "javascript",
             Lang::Rust => "rust",
+            Lang::Java => "java",
         })
     }
 }
@@ -39,6 +53,7 @@ impl fmt::Display for Lang {
 /// (marker file, language), in the order they are tried.
 pub const MARKERS: &[(&str, Lang)] = &[
     ("univenv.toml", Lang::Python),
+    ("jars.toml", Lang::Java),
     ("package.json", Lang::Javascript),
     ("Cargo.toml", Lang::Rust),
     ("pyproject.toml", Lang::Python),
@@ -110,6 +125,9 @@ mod tests {
         assert_eq!(detect(&d), Some(Lang::Javascript));
         fs::write(d.join("univenv.toml"), "").unwrap();
         assert_eq!(detect(&d), Some(Lang::Python));
+        let j = temp_dir("lang-java");
+        fs::write(j.join("jars.toml"), "").unwrap();
+        assert_eq!(detect(&j), Some(Lang::Java));
         let sub = d.join("src/deep");
         fs::create_dir_all(&sub).unwrap();
         assert_eq!(find_project(&sub), Some((d.clone(), Lang::Python)));
@@ -123,5 +141,7 @@ mod tests {
         assert_eq!(names("__").package, "project");
         assert_eq!(Lang::parse("JS"), Some(Lang::Javascript));
         assert_eq!(Lang::Rust.to_string(), "rust");
+        assert_eq!(Lang::parse("Java"), Some(Lang::Java));
+        assert_eq!(Lang::Java.cleanable(), "out");
     }
 }

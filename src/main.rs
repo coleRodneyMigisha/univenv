@@ -8,15 +8,15 @@ use univenv::pod::{self, PodKey};
 use univenv::project::{self, Project, ProjectFile};
 use univenv::lang::{self, Lang};
 use univenv::template::{self, Vars};
-use univenv::{adopt, doctor, dormant, gc, human_bytes, jsproj, names, rustproj, start, tracked};
+use univenv::{adopt, doctor, dormant, gc, human_bytes, javaproj, jsproj, names, rustproj, start, tracked};
 
 #[derive(Parser)]
-#[command(name = "univenv", version, about = "One shared store for every project: Python, JavaScript, Rust, and templates")]
+#[command(name = "univenv", version, about = "One shared store for every project: Python, JavaScript, Java, Rust, and templates")]
 struct Cli {
     /// Run as if started in this folder (like `git -C`).
     #[arg(short = 'C', long = "chdir", global = true, default_value = ".")]
     chdir: PathBuf,
-    /// The project's language, when univenv should not guess it from the files (python, javascript, rust).
+    /// The project's language, when univenv should not guess it from the files (python, javascript, rust, java).
     #[arg(long, global = true)]
     lang: Option<String>,
     #[command(subcommand)]
@@ -42,6 +42,9 @@ enum Cmd {
         /// Allow uv to download (otherwise only uv's cache is used).
         #[arg(long)]
         online: bool,
+        /// Java: a library only the tests need (e.g. JUnit).
+        #[arg(long)]
+        test: bool,
     },
     /// Remove a requirement and sync (the pod stays in the store until it is dormant).
     Remove {
@@ -160,7 +163,7 @@ enum TemplateCmd {
 /// The language of the project at `here` (from --lang, or the nearest marker file) and its folder.
 fn project_lang(here: &std::path::Path, forced: Option<&str>) -> Result<Option<(PathBuf, Lang)>> {
     if let Some(l) = forced {
-        let lang = Lang::parse(l).with_context(|| format!("unknown language {l:?} (python, javascript, rust)"))?;
+        let lang = Lang::parse(l).with_context(|| format!("unknown language {l:?} (python, javascript, rust, java)"))?;
         let dir = lang::find_project(here).map(|(d, _)| d).unwrap_or_else(|| here.to_path_buf());
         return Ok(Some((dir, lang)));
     }
@@ -200,6 +203,14 @@ fn main() -> Result<()> {
             }
             println!("univenv home ready at {} (templates: {})", home.root.display(), templates.display());
         }
+        Cmd::New { dir, .. } if cli.lang.as_deref().and_then(Lang::parse) == Some(Lang::Java) => {
+            let dir = here.join(dir);
+            std::fs::create_dir_all(&dir)?;
+            let dir = dir.canonicalize()?;
+            javaproj::new_project(&dir, None)?;
+            tracked::track(&home, &dir, Lang::Java)?;
+            println!("new Java project {}; next: univenv add group:artifact:version", dir.display());
+        }
         Cmd::New { dir, .. } if cli.lang.as_deref().and_then(Lang::parse) == Some(Lang::Javascript) => {
             let dir = here.join(dir);
             std::fs::create_dir_all(&dir)?;
@@ -223,14 +234,20 @@ fn main() -> Result<()> {
             project::sync(&home, &p, false)?;
             println!("new project {} (Python {}); next: univenv add <package>", p.dir.display(), p.file.python);
         }
-        Cmd::Add { specs, online } if !is_python(&here, cli.lang.as_deref())? => {
+        Cmd::Add { specs, online, test } if java_dir(&here, cli.lang.as_deref())?.is_some() => {
+            let dir = java_dir(&here, cli.lang.as_deref())?.unwrap_or_default();
+            print_java_sync(&javaproj::add(&home, &dir, &specs, test, online)?);
+            tracked::track(&home, &dir, Lang::Java)?;
+        }
+        Cmd::Add { test: true, .. } => bail!("--test is for Java projects (jars.toml)"),
+        Cmd::Add { specs, online, .. } if !is_python(&here, cli.lang.as_deref())? => {
             let (dir, l) = other_project(&here, cli.lang.as_deref())?;
             let mut args = vec!["add"];
             args.extend(specs.iter().map(String::as_str));
             jsproj::pnpm(&home, &dir, &args, online)?;
             tracked::track(&home, &dir, l)?;
         }
-        Cmd::Add { specs, online } => {
+        Cmd::Add { specs, online, .. } => {
             let mut p = Project::find(&here)?;
             let old = p.file.clone();
             p.add_requirements(&specs);
@@ -244,6 +261,13 @@ fn main() -> Result<()> {
                 }
             }
         }
+        Cmd::Remove { name, online } if java_dir(&here, cli.lang.as_deref())?.is_some() => {
+            let dir = java_dir(&here, cli.lang.as_deref())?.unwrap_or_default();
+            if !javaproj::remove(&dir, &name)? {
+                bail!("{name} is not in {}", dir.join(javaproj::FILE).display());
+            }
+            print_java_sync(&javaproj::sync(&home, &dir, online)?);
+        }
         Cmd::Remove { name, online } if !is_python(&here, cli.lang.as_deref())? => {
             let (dir, _) = other_project(&here, cli.lang.as_deref())?;
             jsproj::pnpm(&home, &dir, &["remove", &name], online)?;
@@ -255,6 +279,11 @@ fn main() -> Result<()> {
             }
             p.save()?;
             print_sync(&project::sync(&home, &p, online)?);
+        }
+        Cmd::Sync { online } if java_dir(&here, cli.lang.as_deref())?.is_some() => {
+            let dir = java_dir(&here, cli.lang.as_deref())?.unwrap_or_default();
+            print_java_sync(&javaproj::sync(&home, &dir, online)?);
+            tracked::track(&home, &dir, Lang::Java)?;
         }
         Cmd::Sync { online } if !is_python(&here, cli.lang.as_deref())? => {
             let (dir, l) = other_project(&here, cli.lang.as_deref())?;
@@ -285,7 +314,7 @@ fn main() -> Result<()> {
                     if !dry_run {
                         tracked::track(&home, &dir, l)?;
                     }
-                    let what = if l == Lang::Rust { "target/" } else { "node_modules" };
+                    let what = l.cleanable();
                     println!("{} {} ({l}): its {what} is cleaned after {} idle days",
                              if dry_run { "would track" } else { "tracking" }, dir.display(), home.config()?.archive_days);
                     if l == Lang::Javascript && !dormant::is_pnpm_managed(&dir) {
@@ -311,7 +340,7 @@ fn main() -> Result<()> {
             let now = unix_now();
             println!("{:<52} {:<10} {:>9} {:>6}", "project", "language", "size", "idle");
             for t in tracked::list(&home)?.into_iter().filter(|t| !pins || t.pinned) {
-                let folder = if t.lang == Lang::Rust { "target" } else { "node_modules" };
+                let folder = t.lang.cleanable();
                 let size = tracked::dir_size(&t.path.join(folder));
                 let idle = (now - tracked::last_used(&t)) / 86_400;
                 let flag = if t.pinned { "  pinned" } else if idle >= cfg.warn_days as i64 && size > 0 { "  <- cleaned soon" } else { "" };
@@ -389,7 +418,7 @@ fn main() -> Result<()> {
                     println!("missing: {} (gone? `univenv forget` it)", t.path.display());
                     continue;
                 }
-                let folder = if t.lang == Lang::Rust { "target" } else { "node_modules" };
+                let folder = t.lang.cleanable();
                 let facts = dormant::Facts {
                     idle_days: (unix_now() - tracked::last_used(&t)) / 86_400,
                     removable: tracked::dir_size(&t.path.join(folder)),
@@ -534,6 +563,24 @@ fn plural(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
 
+/// The Java project at or above `here`, if that is what this is.
+fn java_dir(here: &std::path::Path, forced: Option<&str>) -> Result<Option<PathBuf>> {
+    Ok(match project_lang(here, forced)? {
+        Some((dir, Lang::Java)) => Some(dir),
+        _ => None,
+    })
+}
+
+fn print_java_sync(r: &javaproj::SyncReport) {
+    if r.resolved {
+        println!("resolved jars.toml with Coursier; wrote {}", javaproj::LOCK);
+    }
+    for c in &r.fetched {
+        println!("  put back in the store: {c}");
+    }
+    println!("lib/: {} linked from the jar store", plural(r.linked, "jar"));
+}
+
 fn is_python(here: &std::path::Path, forced: Option<&str>) -> Result<bool> {
     Ok(matches!(project_lang(here, forced)?, None | Some((_, Lang::Python))))
 }
@@ -639,6 +686,7 @@ fn run_start(home: &Home, here: &std::path::Path, lang_arg: Option<&str>, chosen
                 }
             }
             Lang::Rust => tracked::track(home, &dir, Lang::Rust)?,
+            Lang::Java => tracked::track(home, &dir, Lang::Java)?,
         }
     }
     if !here.join(".git").exists() {

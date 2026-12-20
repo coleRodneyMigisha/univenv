@@ -129,7 +129,7 @@ const SKIP_DIRS: &[&str] = &[
 ];
 const SKIP_FILES: &[&str] = &[
     ".env", "univenv.toml", "univenv.lock", "pnpm-lock.yaml", "package-lock.json", "yarn.lock", "Cargo.lock",
-    "uv.lock", ".DS_Store",
+    "uv.lock", "jars.lock", ".DS_Store",
 ];
 /// Data and model files: what a project produces or downloads, not what a new project starts with.
 const DATA_EXT: &[&str] = &[
@@ -196,6 +196,9 @@ fn left_out_reason(path: &Path, size: u64) -> Option<&'static str> {
         return Some(if name == ".env" { "secrets (.env.example is kept)" } else { "lockfile or univenv file" });
     }
     let lower = name.to_lowercase();
+    if lower.ends_with(".jar") {
+        return Some("library jar (jars.toml brings it back)");
+    }
     if DATA_EXT.iter().any(|ext| lower.ends_with(&format!(".{ext}"))) {
         return Some("data or model file");
     }
@@ -252,7 +255,9 @@ pub fn packages_of(dir: &Path, lang: Lang) -> Vec<String> {
             }
             out
         }
-        Lang::Rust => vec![],
+        // Rust's Cargo.toml and Java's jars.toml are copied into the template as they are, and
+        // a new project resolves from them: nothing to list separately.
+        Lang::Rust | Lang::Java => vec![],
     }
 }
 

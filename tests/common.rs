@@ -101,3 +101,24 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
     }
     out
 }
+
+// ---- part 3 helpers (Java) ---------------------------------------------------------------------
+
+/// A univenv home for the Java checks: its own Coursier cache, made of hard links to the package's
+/// offline cache (no copy, no download), so a check can never change your ~/univenv.
+pub fn java_home(tag: &str) -> PathBuf {
+    let home = check_home(tag);
+    let src = std::env::var("UNIVENV_CHECK_COURSIER_CACHE").expect("run the checks with check_night.sh");
+    let ok = Command::new("cp").args(["-al", &src]).arg(home.join("coursier-cache")).status().unwrap().success();
+    assert!(ok, "could not link the offline Coursier cache");
+    home
+}
+
+/// The inode of a file: two paths with the same inode are the same bytes on disk.
+pub fn inode(p: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(p).unwrap_or_else(|_| panic!("{} is missing", p.display())).ino()
+}
+
+pub const TOMLJ: &str = "org.tomlj:tomlj:2.2.0";
+pub const JUNIT: &str = "org.junit.platform:junit-platform-console-standalone:6.1.3";

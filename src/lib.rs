@@ -1,5 +1,5 @@
 //! univenv: one shared store of Python packages ("pods") for every project on this computer,
-//! plus JavaScript (through pnpm) and Rust build folders, and templates for new projects.
+//! plus JavaScript (through pnpm), Java jars (through Coursier), Rust build folders, and templates.
 //!
 //! The library holds all the logic; src/main.rs is only the command line on top of it.
 
@@ -9,6 +9,7 @@ pub mod dormant;
 pub mod doctor;
 pub mod gc;
 pub mod home;
+pub mod javaproj;
 pub mod jsproj;
 pub mod lang;
 pub mod names;
