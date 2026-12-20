@@ -53,12 +53,18 @@ enum Cmd {
         #[arg(long)]
         online: bool,
     },
-    /// Python: convert a normal venv into a thin one. JavaScript/Rust: start tracking the project.
+    /// Python: convert a normal venv into a thin one. JavaScript/Rust: start tracking the project
+    /// (--convert: move an npm project to pnpm and univenv's store, with automatic rollback).
     Adopt {
         path: PathBuf,
         /// Only show what would happen and how much space it would save.
         #[arg(long)]
         dry_run: bool,
+        /// JavaScript: convert from npm to pnpm (needs --online unless the store has every package).
+        #[arg(long)]
+        convert: bool,
+        #[arg(long)]
+        online: bool,
     },
     /// Show this project's pods; --pods every pod; --tracked the JavaScript and Rust projects; --pins the pinned ones.
     Ls {
@@ -208,7 +214,7 @@ fn main() -> Result<()> {
             tracked::track(&home, &dir, l)?;
         }
         Cmd::Sync { online } => print_sync(&project::sync(&home, &Project::find(&here)?, online)?),
-        Cmd::Adopt { path, dry_run } if !here.join(&path).join("pyvenv.cfg").exists() => {
+        Cmd::Adopt { path, dry_run, convert, online } if !here.join(&path).join("pyvenv.cfg").exists() => {
             let dir = here.join(&path).canonicalize().with_context(|| format!("{} does not exist", path.display()))?;
             let l = match cli.lang.as_deref() {
                 Some(s) => Lang::parse(s).with_context(|| format!("unknown language {s:?}"))?,
@@ -216,7 +222,17 @@ fn main() -> Result<()> {
             };
             match l {
                 Lang::Python => bail!("for Python, adopt the venv folder itself: univenv adopt {}/.venv", path.display()),
-
+                Lang::Javascript if convert => {
+                    if dry_run {
+                        println!("would convert {} to pnpm (node_modules now {})", dir.display(), human_bytes(tracked::dir_size(&dir.join("node_modules"))));
+                    } else {
+                        let r = jsproj::convert(&home, &dir, online)?;
+                        tracked::track(&home, &dir, l)?;
+                        println!("converted {} to pnpm{}: the old node_modules ({}) is gone; packages now come from univenv's store",
+                                 dir.display(), if r.imported_lockfile { " (versions kept from package-lock.json)" } else { "" },
+                                 human_bytes(r.old_node_modules));
+                    }
+                }
                 _ => {
                     if !dry_run {
                         tracked::track(&home, &dir, l)?;
@@ -224,10 +240,13 @@ fn main() -> Result<()> {
                     let what = if l == Lang::Rust { "target/" } else { "node_modules" };
                     println!("{} {} ({l}): its {what} is cleaned after {} idle days",
                              if dry_run { "would track" } else { "tracking" }, dir.display(), home.config()?.archive_days);
+                    if l == Lang::Javascript && !dormant::is_pnpm_managed(&dir) {
+                        println!("  npm project: univenv will only warn; `univenv adopt --convert --online` lets it clean safely");
+                    }
                 }
             }
         }
-        Cmd::Adopt { path, dry_run } => {
+        Cmd::Adopt { path, dry_run, .. } => {
             let r = adopt::adopt(&home, &here.join(path), dry_run)?;
             for (key, size, shared) in &r.pods {
                 println!("  {:<45} {:>9}  {}", key.to_string(), human_bytes(*size), if *shared { "already in store" } else { "new pod" });
@@ -359,7 +378,15 @@ fn main() -> Result<()> {
                 println!("nothing dormant");
             }
         }
-
+        Cmd::Restore { keys } if keys.is_empty() && !is_python(&here, cli.lang.as_deref()).unwrap_or(true) => {
+            let (dir, l) = project_lang(&here, cli.lang.as_deref())?.context("no project here")?;
+            if l == Lang::Rust {
+                println!("Rust: `cargo build` in {} rebuilds target/ (offline: the crates are in ~/.cargo/registry)", dir.display());
+            } else {
+                jsproj::pnpm(&home, &dir, &["install"], false)?;
+                println!("restored {}/node_modules from univenv's pnpm store", dir.display());
+            }
+        }
         Cmd::Restore { keys } => {
             let wanted: Vec<PodKey> = if keys.is_empty() {
                 let mut all = Vec::new();
