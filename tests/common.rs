@@ -66,3 +66,38 @@ pub fn age(path: &Path, days: u64) {
     let t = std::time::SystemTime::now() - std::time::Duration::from_secs(days * 86_400);
     fs::File::options().append(true).open(path).unwrap().set_modified(t).unwrap();
 }
+
+// ---- part 2 helpers ---------------------------------------------------------------------------
+
+/// The tiny made-up npm packages shipped with part 2 (check_night.sh sets this variable).
+pub fn npm_fixture(name: &str) -> PathBuf {
+    PathBuf::from(std::env::var("UNIVENV_CHECK_NPM").expect("run the checks with check_night.sh")).join(format!("{name}-1.0.0.tgz"))
+}
+
+/// A minimal Rust project (no dependencies) with a fake build in target/.
+pub fn fake_rust_project(dir: &Path) {
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::create_dir_all(dir.join("target/debug")).unwrap();
+    fs::write(dir.join("Cargo.toml"), "[package]\nname = \"fake\"\nversion = \"0.1.0\"\nedition = \"2024\"\n").unwrap();
+    fs::write(dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+    fs::write(dir.join("target/debug/fake"), vec![0u8; 50_000]).unwrap();
+    fs::write(dir.join("target/debug/.cargo-lock"), "").unwrap();
+}
+
+/// Make every file under `dir` look `days` days old (as if nobody touched the project).
+pub fn age_all(dir: &Path, days: u64) {
+    for e in walk(dir) {
+        age(&e, days);
+    }
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(rd) = fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() && !p.is_symlink() { out.extend(walk(&p)); } else if p.is_file() { out.push(p); }
+        }
+    }
+    out
+}

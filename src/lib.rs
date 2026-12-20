@@ -1,26 +1,27 @@
-//! univenv: one shared store of python packages ("pods") for every project on this computer
-//! the library holds all the logic; src/main.rs is only the command line on top of it
+//! univenv: one shared store of Python packages ("pods") for every project on this computer,
+//! plus JavaScript (through pnpm) and Rust build folders, and templates for new projects.
+//!
+//! The library holds all the logic; src/main.rs is only the command line on top of it.
 
-
+pub mod adopt;
 pub mod distinfo;
-pub mod names;
-pub mod venv;
-pub mod pod;
+pub mod dormant;
+pub mod doctor;
+pub mod gc;
 pub mod home;
 pub mod lang;
-pub mod tracked;
+pub mod names;
+pub mod pod;
 pub mod project;
+pub mod rustproj;
+pub mod tracked;
 pub mod uvcli;
-pub mod gc;
-pub mod adopt;
-pub mod doctor;
-
+pub mod venv;
 
 #[cfg(test)]
 mod testutil;
 
-
-/// 1536 -> "1.5 KB", 7_540_00_000 -> "7.5 GB" (powers of 1000, like `du -h --si`)
+/// 1536 -> "1.5 KB", 7_540_000_000 -> "7.5 GB" (powers of 1000, like `du -h --si`).
 pub fn human_bytes(n: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let mut value = n as f64;
@@ -31,7 +32,6 @@ pub fn human_bytes(n: u64) -> String {
     }
     if unit == 0 { format!("{n} B") } else { format!("{value:.1} {}", UNITS[unit]) }
 }
-
 
 #[cfg(test)]
 mod tests {

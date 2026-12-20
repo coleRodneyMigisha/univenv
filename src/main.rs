@@ -7,7 +7,7 @@ use univenv::home::{Home, unix_now};
 use univenv::pod::{self, PodKey};
 use univenv::project::{self, Project, ProjectFile};
 use univenv::lang::{self, Lang};
-use univenv::{adopt, doctor, gc, human_bytes, names, tracked};
+use univenv::{adopt, doctor, dormant, gc, human_bytes, names, rustproj, tracked};
 
 #[derive(Parser)]
 #[command(name = "univenv", version, about = "One shared store for every project: Python, JavaScript, Rust, and templates")]
@@ -282,7 +282,46 @@ fn main() -> Result<()> {
                                    plan.archive.len(), human_bytes(saved), plan.warn.len(), cfg.archive_days - cfg.warn_days);
                 let _ = std::process::Command::new("notify-send").args(["--app-name=univenv", "univenv", &body]).status();
             }
-            if plan.warn.is_empty() && plan.archive.is_empty() {
+            let mut others = 0;
+            for t in tracked::list(&home)? {
+                if !t.path.is_dir() {
+                    println!("missing: {} (gone? `univenv forget` it)", t.path.display());
+                    continue;
+                }
+                let folder = if t.lang == Lang::Rust { "target" } else { "node_modules" };
+                let facts = dormant::Facts {
+                    idle_days: (unix_now() - tracked::last_used(&t)) / 86_400,
+                    removable: tracked::dir_size(&t.path.join(folder)),
+                    pnpm_managed: dormant::is_pnpm_managed(&t.path),
+                };
+                match dormant::decide(&t, &facts, cfg.warn_days, cfg.archive_days) {
+                    None => {}
+                    Some(dormant::Action::Warn { days_left }) => {
+                        others += 1;
+                        println!("warn: {} idle {} days, its {folder} ({}) is cleaned in {days_left} days",
+                                 t.path.display(), facts.idle_days, human_bytes(facts.removable));
+                    }
+                    Some(dormant::Action::WarnOnly(why)) => {
+                        others += 1;
+                        println!("idle {} days, not cleaned: {} ({why})", facts.idle_days, t.path.display());
+                    }
+                    Some(dormant::Action::Clean) if dry_run => {
+                        others += 1;
+                        println!("would clean: {} ({folder}, {})", t.path.display(), human_bytes(facts.removable));
+                    }
+                    Some(dormant::Action::Clean) => {
+                        others += 1;
+                        let freed = if t.lang == Lang::Rust {
+                            rustproj::clean(&t.path)?
+                        } else {
+                            std::fs::remove_dir_all(t.path.join(folder))?;
+                            facts.removable
+                        };
+                        println!("cleaned: {} ({folder}, {} freed; `univenv restore` there brings it back)", t.path.display(), human_bytes(freed));
+                    }
+                }
+            }
+            if plan.warn.is_empty() && plan.archive.is_empty() && others == 0 {
                 println!("nothing dormant");
             }
         }
