@@ -14,6 +14,7 @@ import sys
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _STORE = _USAGE = ""
 _PODS = []
+_MERGED = []     # (top-level folder, [pods merged into it])
 
 try:
     with open(os.path.join(_HERE, "_univenv.txt"), encoding="utf-8") as _f:
@@ -25,6 +26,9 @@ try:
                 _USAGE = _value
             elif _key == "pod":
                 _PODS.append(_value)
+            elif _key == "merged":
+                _name, *_members = _value.split("|")
+                _MERGED.append((_name, _members))
 except OSError:
     pass
 
@@ -46,6 +50,11 @@ def _record_usage():
             parts = path[len(prefix):].split(os.sep)    # name, version, tag, rest...
             if len(parts) > 3:
                 used.add("==".join(parts[:3]))
+    # a package folder merged from several pods lives in site-packages: importing it uses all of them
+    top = {name.partition(".")[0] for name in sys.modules}
+    for name, members in _MERGED:
+        if name in top:
+            used.update(members)
     for pod in used:
         marker = os.path.join(_USAGE, pod)
         try: 

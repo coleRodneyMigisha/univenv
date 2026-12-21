@@ -516,6 +516,18 @@ fn main() -> Result<()> {
                 gc::restore_pod(&home, &key)?;
                 println!("restored {key}");
             }
+            if keys.is_empty() {
+                // rebuild each venv's links from its lock (no network): this also builds package folders shared by several pods
+                for dir in home.projects()? {
+                    if let Ok(project) = Project::load(&dir)
+                        && let Ok(Some(lock)) = project.lock()
+                        && lock.pod.iter().all(|k| k.dir(&home).exists())
+                        && project.venv().exists()
+                    {
+                        univenv::project::link(&home, &project.venv(), &lock.pod)?;
+                    }
+                }
+            }
         }
         Cmd::Purge { older_than_days } => {
             let gone = gc::purge(&home, older_than_days, unix_now())?;

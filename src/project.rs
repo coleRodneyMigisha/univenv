@@ -18,6 +18,8 @@ pub const PROJECT_FILE: &str = "univenv.toml";
 pub const LOCK_FILE: &str = "univenv.lock";
 // copies of pods' own .pth files get this prefix in site-packages, so we can find them again
 const PTH_PREFIX: &str = "_univenv_pth_";
+// the package folders univenv built in site-packages by merging several pods (one per line)
+const MERGED_LIST: &str = "_univenv_merged.txt";
 const HOOK: &str = include_str!("hook.py");
 
 fn default_venv() -> String {
@@ -123,6 +125,13 @@ pub fn link(home: &Home, venv: &Path, pods: &[PodKey]) -> Result<()> {
             fs::remove_file(&p)?;
         }
     }
+    // packages merged from several pods last time (see `merge_split_packages`)
+    if let Ok(old) = fs::read_to_string(site.join(MERGED_LIST)) {
+        for name in old.lines().filter(|l| !l.is_empty() && !l.contains(['/', '\\']) && *l != "..") {
+            let _ = fs::remove_dir_all(site.join(name));
+        }
+    }
+    let _ = fs::remove_file(site.join(MERGED_LIST));
     // python's compiled cache of our hook (written the first time the hook ran)
     if let Ok(entries) = fs::read_dir(site.join("__pycache__")) {
         for e in entries.flatten() {
@@ -178,6 +187,15 @@ pub fn link(home: &Home, venv: &Path, pods: &[PodKey]) -> Result<()> {
         }
     }
     pth.push_str("import _univenv_hook\n");
+    let merged = merge_split_packages(home, &site, pods)?;
+    for (dir, keys) in &merged {
+        let names: Vec<String> = keys.iter().map(|k| k.to_string()).collect();
+        txt.push_str(&format!("merged={dir}|{}\n", names.join("|")));
+    }
+    if !merged.is_empty() {
+        let list: Vec<&str> = merged.iter().map(|(d, _)| d.as_str()).collect();
+        write_atomic(&site.join(MERGED_LIST), &list.join("\n"))?;
+    }
     write_atomic(&site.join("_univenv.txt"), &txt)?;
     write_atomic(&site.join("_univenv_hook.py"), HOOK)?;
     write_atomic(&site.join("_univenv.pth"), &pth)?;
@@ -186,6 +204,60 @@ pub fn link(home: &Home, venv: &Path, pods: &[PodKey]) -> Result<()> {
     Ok(())
 }
 
+
+/// Some distributions share one package folder: PySide6 puts `PySide6/` in three wheels, and only one has the
+/// `__init__.py`. On `sys.path` Python takes that one folder and never looks at the others, so `PySide6.QtCore`
+/// vanishes. For every top-level folder that is in two or more pods and has an `__init__.py` in at least one,
+/// build the merged folder in site-packages out of HARD links (no extra space; hard, not soft, because Qt finds
+/// its libraries relative to the path a library was opened by). Returns (folder, pods that contributed).
+fn merge_split_packages(home: &Home, site: &Path, pods: &[PodKey]) -> Result<Vec<(String, Vec<PodKey>)>> {
+    let mut seen: std::collections::BTreeMap<String, Vec<PodKey>> = Default::default();
+    for key in pods {
+        let Ok(entries) = fs::read_dir(key.dir(home)) else { continue };
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if e.path().is_dir() && !name.ends_with(".dist-info") && !name.ends_with(".egg-info") && name != "_bin" && name != "__pycache__" {
+                seen.entry(name).or_default().push(key.clone());
+            }
+        }
+    }
+    let mut merged = Vec::new();
+    for (name, keys) in seen {
+        if keys.len() < 2 || !keys.iter().any(|k| k.dir(home).join(&name).join("__init__.py").exists()) {
+            continue;
+        }
+        let target = site.join(&name);
+        let _ = fs::remove_dir_all(&target);
+        for key in &keys {
+            hard_link_tree(&key.dir(home).join(&name), &target)?;
+        }
+        merged.push((name, keys));
+    }
+    Ok(merged)
+}
+
+/// link every file of `src` into `dst` (folders are created, existing files are kept: the first pod wins)
+fn hard_link_tree(src: &Path, dst: &Path) -> Result<()> {
+    fs::create_dir_all(dst)?;
+    for e in fs::read_dir(src)? {
+        let e = e?;
+        let (from, to) = (e.path(), dst.join(e.file_name()));
+        if e.file_name() == "__pycache__" {
+            continue;
+        }
+        let kind = e.file_type()?;
+        if kind.is_dir() {
+            hard_link_tree(&from, &to)?;
+        } else if !to.exists() {
+            if kind.is_symlink() {
+                std::os::unix::fs::symlink(fs::read_link(&from)?, &to)?;
+            } else if fs::hard_link(&from, &to).is_err() {
+                fs::copy(&from, &to)?;
+            }
+        }
+    }
+    Ok(())
+}
 
 /// what `sync` did
 #[derive(Debug, Default)]
@@ -238,4 +310,46 @@ pub fn sync(home: &Home, project: &Project, online: bool) -> Result<SyncReport> 
     project.save_lock(&Lock { python, pod: report.pods.clone() })?;
     home.register(&project.dir, true)?;
     Ok(report)
+}
+#[cfg(test)]
+mod split_package_tests {
+    use super::*;
+    use crate::testutil::temp_dir;
+
+    fn pod(home: &Home, name: &str, files: &[(&str, &str)]) -> PodKey {
+        let key = PodKey { name: name.into(), version: "1.0".into(), tag: "any".into() };
+        for (path, body) in files {
+            let f = key.dir(home).join(path);
+            fs::create_dir_all(f.parent().unwrap()).unwrap();
+            fs::write(f, body).unwrap();
+        }
+        key
+    }
+
+    #[test]
+    fn a_package_folder_shared_by_two_pods_is_merged_with_hard_links() {
+        let home = Home { root: temp_dir("split") };
+        let a = pod(&home, "shell", &[("Shell/__init__.py", "x = 1\n"), ("Shell/core.py", "")]);
+        let b = pod(&home, "shell-extra", &[("Shell/extra.py", "y = 2\n")]);
+        let c = pod(&home, "plain", &[("plain/__init__.py", "")]);
+        let site = temp_dir("split_site");
+        let merged = merge_split_packages(&home, &site, &[a.clone(), b.clone(), c]).unwrap();
+        assert_eq!(merged.len(), 1, "only Shell is split: {merged:?}");
+        assert_eq!(merged[0].0, "Shell");
+        for f in ["__init__.py", "core.py", "extra.py"] {
+            assert!(site.join("Shell").join(f).exists(), "{f} is missing from the merged folder");
+        }
+        assert!(!site.join("plain").exists(), "a package in one pod stays in its pod");
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(fs::metadata(site.join("Shell/extra.py")).unwrap().ino(), fs::metadata(b.dir(&home).join("Shell/extra.py")).unwrap().ino());
+    }
+
+    #[test]
+    fn a_namespace_package_split_over_pods_is_left_to_the_pth_file() {
+        let home = Home { root: temp_dir("ns") };
+        let a = pod(&home, "ns-a", &[("ns/a.py", "")]);
+        let b = pod(&home, "ns-b", &[("ns/b.py", "")]);
+        let site = temp_dir("ns_site");
+        assert!(merge_split_packages(&home, &site, &[a, b]).unwrap().is_empty());
+    }
 }
