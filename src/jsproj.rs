@@ -109,6 +109,7 @@ pub fn convert(home: &Home, dir: &Path, online: bool) -> Result<Convert> {
             if backup.exists() {
                 fs::remove_dir_all(&backup).context("converted, but cannot remove the old node_modules")?;
             }
+            keep_pnpm_lock_local(dir);
             Ok(report)
         }
         Err(e) => {
@@ -123,6 +124,21 @@ pub fn convert(home: &Home, dir: &Path, online: bool) -> Result<Convert> {
             Err(e.context("conversion failed; the project is back as it was"))
         }
     }
+}
+
+/// A project must still install with plain npm on any other machine, so univenv's pnpm lockfile
+/// stays local: when the project keeps a package-lock.json, ignore pnpm-lock.yaml in git.
+fn keep_pnpm_lock_local(dir: &Path) {
+    if !dir.join("package-lock.json").is_file() {
+        return;
+    }
+    let ignore = dir.join(".gitignore");
+    let old = fs::read_to_string(&ignore).unwrap_or_default();
+    if old.lines().any(|l| l.trim() == "pnpm-lock.yaml") {
+        return;
+    }
+    let sep = if old.is_empty() || old.ends_with('\n') { "" } else { "\n" };
+    let _ = fs::write(&ignore, format!("{old}{sep}# univenv keeps its own pnpm lockfile locally; the repo uses package-lock.json (npm)\npnpm-lock.yaml\n"));
 }
 
 #[cfg(test)]
@@ -159,5 +175,19 @@ mod tests {
         unsafe { std::env::remove_var("UNIVENV_PNPM") };
         assert_eq!(fs::read_to_string(d.join("node_modules/left-pad/index.js")).unwrap(), "module.exports = 1");
         assert!(!d.join("node_modules.univenv-backup").exists() && !d.join("pnpm-lock.yaml").exists());
+    }
+
+    #[test]
+    fn pnpm_lock_is_ignored_once_when_package_lock_stays() {
+        let d = temp_dir("keeplocal");
+        keep_pnpm_lock_local(&d);
+        assert!(!d.join(".gitignore").exists());
+        fs::write(d.join("package-lock.json"), "{}").unwrap();
+        fs::write(d.join(".gitignore"), "node_modules").unwrap();
+        keep_pnpm_lock_local(&d);
+        keep_pnpm_lock_local(&d);
+        let g = fs::read_to_string(d.join(".gitignore")).unwrap();
+        assert_eq!(g.matches("pnpm-lock.yaml").count(), 1);
+        assert!(g.starts_with("node_modules\n"));
     }
 }

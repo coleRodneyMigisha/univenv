@@ -26,7 +26,7 @@ univenv --lang r new .                # R: renv.lock + .Renviron; then Rscript -
 univenv --lang java new .             # Java: jars.toml; then univenv add org.tomlj:tomlj:2.2.0 [--test]
 univenv run [ARGS] | univenv test     # Java: compile, then run main (from jars.toml) or the tests
 univenv adopt .venv                   # convert a normal venv; `adopt .` tracks a JS/Rust project
-univenv adopt . --convert --online    # npm project -> pnpm + univenv's store (rolls back on failure)
+univenv adopt . --convert --online    # npm project -> pnpm + univenv's store (rolls back on failure); pnpm-lock.yaml stays out of git so npm still works elsewhere
 univenv ls [--pods | --tracked | --pins]
 univenv gc [--dry-run]                # warn / archive / clean what is idle
 univenv pin .  | univenv unpin .      # never clean this project
