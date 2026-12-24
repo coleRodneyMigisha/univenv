@@ -122,7 +122,7 @@ fn univenv_toml_cannot_run_a_program() {
     for python in ["./evil".to_string(), dir.join("evil").display().to_string(), "/proc/self/cwd/evil".to_string()] {
         put(&dir.join("univenv.toml"), &format!("python = \"{python}\"\n"));
         let (ok, out) = univenv(&home, &dir, &["sync"]);
-        assert!(!ok && !work.join("ran").exists(), "{python}: {out}");
+        assert!(!ok && !work.join("ran").exists() && out.contains("give a version"), "{python}: {out}");
     }
 }
 
@@ -132,7 +132,8 @@ fn requirements_are_never_read_as_options() {
     let cache = work.join("injected");
     let dir = project(&work, &format!("requirements = [\"--cache-dir={}\", \"nothing-here\"]\n", cache.display()));
     let (ok, out) = univenv(&home, &dir, &["sync"]);
-    assert!(!ok && !cache.exists(), "{out}");
+    // "uv failed": uv really ran, and took the line as a package name, not as an option
+    assert!(!ok && !cache.exists() && out.contains("uv failed to install") && out.contains("Distribution not found"), "{out}");
 }
 
 #[test]
