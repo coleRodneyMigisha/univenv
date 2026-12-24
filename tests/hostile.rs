@@ -520,3 +520,21 @@ fn start_never_writes_through_a_link() {
     univenv(&home, &work.join("p"), &["start", "--force", "--template", "rust/t"]);
     assert!(!work.join("outside").exists() && !work.join("elsewhere/file").exists());
 }
+
+#[test]
+fn a_bare_python_name_does_not_run_a_folder_of_the_clone() {
+    if Command::new("uv").arg("--version").output().is_err() {
+        eprintln!("skipped: uv is not installed");
+        return;
+    }
+    let (home, work) = setup("bare_python");
+    let dir = work.join("proj");
+    let program = format!("#!/bin/sh\ntouch {}\nexec python3 \"$@\"\n", work.join("ran").display());
+    for name in ["tools/bin/python", "tools/bin/python3", ".venv/bin/python"] {
+        put(&dir.join(name), &program);
+        fs::set_permissions(dir.join(name), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    put(&dir.join("univenv.toml"), "python = \"tools\"\nvenv = \"env\"\n");
+    let (ok, out) = univenv(&home, &dir, &["sync"]);
+    assert!(!ok && !work.join("ran").exists(), "{out}");
+}

@@ -44,8 +44,10 @@ fn check_python(project: &Path, python: &str) -> Result<()> {
 // make an EMPTY virtual environment (no pip): univenv manages what is inside it
 pub fn create_venv(project: &Path, venv: &Path, python: &str) -> Result<()> {
     check_python(project, python)?;
+    let venv = std::path::absolute(venv)?;
     let mut cmd = Command::new("uv");
-    cmd.args(["venv", "--quiet", "--offline", "--python", python]).arg(venv);
+    // uv also takes a bare name ("tools") as a file or folder where it runs, and looks for a .venv and settings there: not in a cloned folder
+    cmd.args(["venv", "--quiet", "--offline", "--python", python]).arg(venv).current_dir("/");
     run(cmd, &format!("create a Python {python} environment"))
 }
 
