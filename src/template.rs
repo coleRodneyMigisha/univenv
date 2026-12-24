@@ -98,6 +98,12 @@ pub fn instantiate(t: &Template, dest: &Path, v: &Vars) -> Result<(Vec<PathBuf>,
             continue;
         }
         let out = dest.join(render(&rel.to_string_lossy(), v));
+        // a folder in `dest` that is a link elsewhere: nothing is written through it
+        let leaves = out.parent().and_then(|p| p.canonicalize().ok()).zip(dest.canonicalize().ok()).is_none_or(|(p, d)| !p.starts_with(d));
+        if leaves {
+            skipped.push(out);
+            continue;
+        }
         if e.file_type().is_dir() {
             fs::create_dir_all(&out)?;
             continue;

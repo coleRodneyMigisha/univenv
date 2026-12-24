@@ -199,6 +199,68 @@ fn pod_keys_cannot_leave_the_store() {
     assert!(univenv::pod::PodKey::parse("zope-interface==1!2.0.post1+local==py3.14").is_some());
 }
 
+#[test]
+fn links_inside_a_venv_do_not_carry_deletes_away() {
+    for part in ["bin", "site-packages", "venv"] {
+        let (home, work) = setup(&format!("vlink_{part}"));
+        let dir = project(&work, "");
+        let venv = dir.join(".venv");
+        let site = fs::read_dir(venv.join("lib")).unwrap().next().unwrap().unwrap().path().join("site-packages");
+        let away = work.join("away");
+        put(&away.join("keep"), "x");
+        put(&away.join("Documents/thesis"), "x");
+        match part {
+            "bin" => {
+                fs::rename(venv.join("bin"), dir.join("bin.real")).unwrap();
+                symlink(&away, venv.join("bin")).unwrap();
+                put(&venv.join(".univenv-scripts"), "keep\n");
+            }
+            "site-packages" => {
+                fs::remove_dir_all(&site).unwrap();
+                symlink(&away, &site).unwrap();
+                put(&away.join("_univenv_merged.txt"), "Documents\n");
+            }
+            _ => {
+                fs::rename(&venv, work.join("elsewhere")).unwrap();
+                symlink(work.join("elsewhere"), &venv).unwrap();
+            }
+        }
+        let (ok, out) = univenv(&home, &dir, &["sync"]);
+        assert!(!ok && away.join("keep").exists() && away.join("Documents/thesis").exists(), "{part}: {out}");
+    }
+}
+
+#[test]
+fn a_linked_lib_or_out_is_not_emptied() {
+    let (home, work) = setup("liblink");
+    let dir = work.join("p");
+    put(&work.join("vendor/mine.jar"), "only copy");
+    put(&dir.join("jars.toml"), "[deps]\n");
+    symlink(work.join("vendor"), dir.join("lib")).unwrap();
+    let (ok, out) = univenv(&home, &dir, &["sync"]);
+    assert!(!ok && work.join("vendor/mine.jar").exists(), "{out}");
+}
+
+#[test]
+fn the_hook_survives_a_lazy_module_and_a_damaged_list() {
+    let (home, work) = setup("hook");
+    pod(&home, "used", &[("used/__init__.py", "")]);
+    fs::create_dir_all(home.join("usage")).unwrap();
+    let dir = project(&work, "");
+    let venv = dir.join(".venv");
+    univenv::project::link(&univenv::home::Home { root: home.clone() }, &venv,
+                           &[univenv::pod::PodKey::parse("used==1.0==any").unwrap()]).unwrap();
+    let code = "import sys, used\nclass Lazy:\n    def __getattr__(self, n): raise ImportError(n)\nsys.modules['aaa'] = Lazy()\n";
+    let run = |code: &str| Command::new(venv.join("bin/python")).args(["-c", code]).current_dir(&work).output().unwrap();
+    let out = run(code);
+    assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(home.join("usage/used==1.0==any").exists(), "usage was not recorded");
+    let site = fs::read_dir(venv.join("lib")).unwrap().next().unwrap().unwrap().path().join("site-packages");
+    fs::write(site.join("_univenv.txt"), b"store=\xff\xfe\n").unwrap();
+    let out = run("pass");
+    assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
 // ---------- gc ----------
 
 fn old(dir: &Path) {
@@ -433,6 +495,9 @@ fn start_never_writes_through_a_link() {
     put(&t.join("README.md"), "content");
     fs::create_dir_all(work.join("p")).unwrap();
     symlink(work.join("outside"), work.join("p/README.md")).unwrap();
+    put(&t.join("sub/file"), "content");
+    fs::create_dir_all(work.join("elsewhere")).unwrap();
+    symlink(work.join("elsewhere"), work.join("p/sub")).unwrap();
     univenv(&home, &work.join("p"), &["start", "--force", "--template", "rust/t"]);
-    assert!(!work.join("outside").exists());
+    assert!(!work.join("outside").exists() && !work.join("elsewhere/file").exists());
 }

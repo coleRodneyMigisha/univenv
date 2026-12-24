@@ -263,11 +263,6 @@ pub fn adopt(home: &Home, venv: &Path, dry_run: bool) -> Result<AdoptReport> {
         linked?;
         bail!("adoption undone: these modules imported before but not after: {lost:?}");
     }
-    // renamed first: a kill during the delete must not look like an interrupted adoption
-    let done = venv.join(".univenv-backup-done");
-    let _ = fs::remove_dir_all(&done);
-    fs::rename(&backup, &done)?;
-    fs::remove_dir_all(&done)?;
     remove_orphan_caches(&site);
     prune_empty_dirs(&site);
 
@@ -287,5 +282,10 @@ pub fn adopt(home: &Home, venv: &Path, dry_run: bool) -> Result<AdoptReport> {
         pod::touch(home, k)?;
     }
     home.register(&venv, true)?;
+    // renamed first: a kill during the delete must not look like an interrupted adoption
+    let done = venv.join(".univenv-backup-done");
+    let _ = fs::remove_dir_all(&done);
+    fs::rename(&backup, &done)?;
+    fs::remove_dir_all(&done)?;
     Ok(report)
 }

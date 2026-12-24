@@ -261,10 +261,19 @@ pub fn resolve(home: &Home, dir: &Path, f: &JarsFile, online: bool) -> Result<Lo
     Ok(Lock { source: file_sha256(&dir.join(FILE))?, jar })
 }
 
+/// univenv empties lib/ and out/, so neither may be a link to somebody else's folder
+fn not_a_link(p: &Path) -> Result<()> {
+    if p.is_symlink() {
+        bail!("{} is a link: univenv deletes files in it, so it must be a real folder", p.display());
+    }
+    Ok(())
+}
+
 /// Make lib/ hold exactly the locked jars, as links into the store. Any other .jar in lib/ is
 /// removed: lib/ belongs to univenv. Returns how many jars are linked.
 pub fn link_lib(home: &Home, dir: &Path, lock: &Lock) -> Result<usize> {
     let lib = dir.join("lib");
+    not_a_link(&lib)?;
     fs::create_dir_all(&lib)?;
     for e in fs::read_dir(&lib)? {
         let p = e?.path();
@@ -376,6 +385,7 @@ fn javac(dir: &Path, src: &str, out: &str, cp: &str) -> Result<()> {
     if sources.is_empty() {
         bail!("no .java files under {}", dir.join(src).display());
     }
+    not_a_link(&dir.join("out"))?;
     let out_dir = dir.join(out);
     if out_dir.exists() {
         fs::remove_dir_all(&out_dir)?;

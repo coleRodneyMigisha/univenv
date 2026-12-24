@@ -133,6 +133,9 @@ fn keep_pnpm_lock_local(dir: &Path) {
         return;
     }
     let ignore = dir.join(".gitignore");
+    if ignore.is_symlink() {
+        return;
+    }
     let old = fs::read_to_string(&ignore).unwrap_or_default();
     if old.lines().any(|l| l.trim() == "pnpm-lock.yaml") {
         return;

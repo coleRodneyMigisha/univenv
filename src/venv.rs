@@ -25,6 +25,13 @@ pub fn venv_site(venv: &Path) -> Result<PathBuf> {
     if !site.is_dir() {
         bail!("{} does not exist", site.display());
     }
+    // univenv deletes and writes in these two: a link to somewhere else would take that along
+    let root = venv.canonicalize()?;
+    for dir in [site.clone(), venv.join("bin")] {
+        if dir.canonicalize().is_ok_and(|real| !real.starts_with(&root)) {
+            bail!("{} is a link that leaves the venv: univenv will not write through it (delete the venv and run `univenv sync`)", dir.display());
+        }
+    }
     Ok(site)
 }
 

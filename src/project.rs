@@ -61,6 +61,12 @@ impl Project {
         if Path::new(&file.venv).components().any(|c| !matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir)) {
             bail!("{}: venv = {:?} must be a folder inside the project", p.display(), file.venv);
         }
+        // ...nor may a link stand in for it: check the nearest part of the path that exists
+        let mut there = dir.join(&file.venv);
+        while there.symlink_metadata().is_err() && there.pop() {}
+        if !matches!((there.canonicalize(), dir.canonicalize()), (Ok(a), Ok(b)) if a.starts_with(&b)) {
+            bail!("{}: venv = {:?} is a link that leaves the project", p.display(), file.venv);
+        }
         Ok(Project { dir: dir.to_path_buf(), file })
     }
 
