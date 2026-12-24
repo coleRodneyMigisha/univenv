@@ -85,7 +85,17 @@ impl Dist {
 /// normal venv installs write "../../../bin/NAME"; `--target` installs write "bin/NAME"
 pub fn script_name(path: &str) -> Option<&str> {
     let rest = path.strip_prefix("../../../bin/").or_else(|| path.strip_prefix("bin/"))?;
-    (!rest.is_empty() && !rest.contains('/')).then_some(rest)
+    (names::plain_name(rest) && !is_venv_own(rest)).then_some(rest)
+}
+
+/// the names a venv itself needs in bin/: no package's script may replace them
+pub fn is_venv_own(name: &str) -> bool {
+    name.starts_with("activate") || name.strip_prefix("python").is_some_and(|v| v.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | 't' | 'w' | 'd')))
+}
+
+/// false if a RECORD path climbs out on the way, like "pkg/../../x". (Paths that start with ".." or "/" are data files outside site-packages, which every user of RECORD leaves alone.)
+fn stays_inside(path: &str) -> bool {
+    path.starts_with("..") || path.starts_with('/') || Path::new(path).components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir))
 }
 
 /// email-style headers ("Key: value" lines) up to the first blank line
@@ -151,7 +161,10 @@ pub fn read_dist(dist_info: &Path) -> Result<Dist> {
     let wheel = fs::read_to_string(dist_info.join("WHEEL")).unwrap_or_default();
     let tags = parse_headers(&wheel).into_iter().filter(|(k, _)| k == "Tag").map(|(_, v)| v).collect();
     let record_text = fs::read_to_string(dist_info.join("RECORD")).with_context(|| format!("no RECORD in {} cannot tell which files belong to it)", dist_info.display()))?;
-    let record = record_text.lines().filter_map(parse_record_line).collect();
+    let record: Vec<RecordEntry> = record_text.lines().filter_map(parse_record_line).collect();
+    if let Some(e) = record.iter().find(|e| !stays_inside(&e.path)) {
+        bail!("RECORD in {} has an unsafe path: {:?}", dist_info.display(), e.path);
+    }
     let direct_url = fs::read_to_string(dist_info.join("direct_url.json")).unwrap_or_default();
     let editable = direct_url.replace(' ', "").contains("\"editable\":true");
     Ok(Dist { dist_info: dist_info.to_path_buf(), name: names::normalize(&name), version, tags, record, editable })

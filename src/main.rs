@@ -185,6 +185,12 @@ fn main() -> Result<()> {
     let home = Home::locate();
     let here = cli.chdir.canonicalize().with_context(|| format!("{} does not exist", cli.chdir.display()))?;
 
+    // one univenv at a time changes things (`start` locks after its question, `run` and `test` while syncing)
+    let changes = !matches!(cli.command, Cmd::Scan { .. } | Cmd::Ls { .. } | Cmd::Why { .. } | Cmd::Stats | Cmd::Doctor { .. }
+        | Cmd::Run { .. } | Cmd::Test { .. } | Cmd::Start { .. } | Cmd::Gc { dry_run: true, .. } | Cmd::Adopt { dry_run: true, .. }
+        | Cmd::Template { action: TemplateCmd::List | TemplateCmd::Show { .. } });
+    let _lock = changes.then(|| home.lock()).transpose()?;
+
     match cli.command {
         Cmd::Scan { path } => {
             let path = here.join(path);
@@ -234,7 +240,7 @@ fn main() -> Result<()> {
             let dir = here.join(dir);
             std::fs::create_dir_all(&dir)?;
             let dir = dir.canonicalize()?;
-            if dir.join("package.json").exists() {
+            if dir.join("package.json").symlink_metadata().is_ok() {
                 bail!("{} already has a package.json", dir.display());
             }
             let n = lang::names(&dir.file_name().unwrap_or_default().to_string_lossy());
@@ -420,12 +426,20 @@ fn main() -> Result<()> {
                          a.manifest.key(), a.idle_days, cfg.archive_days as i64 - a.idle_days);
             }
             let mut saved = 0;
+            let mut failed = 0; // one pod or project that cannot be cleaned must not stop the others
             for a in &plan.archive {
                 let key = a.manifest.key();
                 if dry_run {
                     println!("would archive: {key} (idle {} days, {})", a.idle_days, human_bytes(a.manifest.size));
                 } else {
-                    let compressed = gc::archive_pod(&home, &key)?;
+                    let compressed = match gc::archive_pod(&home, &key) {
+                        Ok(n) => n,
+                        Err(e) => {
+                            println!("could not archive {key}: {e:#}");
+                            failed += 1;
+                            continue;
+                        }
+                    };
                     saved += a.manifest.size.saturating_sub(compressed);
                     println!("archived: {key} ({} -> {})", human_bytes(a.manifest.size), human_bytes(compressed));
                 }
@@ -464,20 +478,26 @@ fn main() -> Result<()> {
                     }
                     Some(dormant::Action::Clean) => {
                         others += 1;
-                        let freed = if t.lang == Lang::Rust {
-                            rustproj::clean(&t.path)?
-                        } else if t.lang == Lang::R {
-                            rproj::clean(&t.path)?
-                        } else {
-                            std::fs::remove_dir_all(t.path.join(folder))?;
-                            facts.removable
+                        let result = match t.lang {
+                            Lang::Rust => rustproj::clean(&t.path),
+                            Lang::R => rproj::clean(&t.path),
+                            _ => std::fs::remove_dir_all(t.path.join(folder)).map(|()| facts.removable).map_err(Into::into),
                         };
-                        println!("cleaned: {} ({folder}, {} freed; `univenv restore` there brings it back)", t.path.display(), human_bytes(freed));
+                        match result {
+                            Ok(freed) => println!("cleaned: {} ({folder}, {} freed; `univenv restore` there brings it back)", t.path.display(), human_bytes(freed)),
+                            Err(e) => {
+                                println!("could not clean {} ({folder}): {e:#}", t.path.display());
+                                failed += 1;
+                            }
+                        }
                     }
                 }
             }
             if plan.warn.is_empty() && plan.archive.is_empty() && others == 0 {
                 println!("nothing dormant");
+            }
+            if failed > 0 {
+                bail!("{failed} could not be cleaned (see above)");
             }
         }
         Cmd::Restore { keys } if keys.is_empty() && !is_python(&here, cli.lang.as_deref()).unwrap_or(true) => {
@@ -711,6 +731,7 @@ fn run_start(home: &Home, here: &std::path::Path, lang_arg: Option<&str>, chosen
             start::choose(&start::offer(&all, lang), &mut std::io::stdin().lock(), &mut std::io::stdout())?
         }
     };
+    let _lock = home.lock()?;
     let display = name.unwrap_or_else(|| here.file_name().unwrap_or_default().to_string_lossy().to_string());
     let vars = Vars { names: lang::names(&display), year: start::year_of(unix_now()).to_string(), author: start::author() };
     let (written, skipped) = template::instantiate(t, here, &vars)?;
@@ -751,7 +772,7 @@ fn run_start(home: &Home, here: &std::path::Path, lang_arg: Option<&str>, chosen
                 }
             }
             Lang::Javascript => {
-                if !dir.join("package.json").exists() {
+                if dir.join("package.json").symlink_metadata().is_err() {
                     std::fs::write(dir.join("package.json"), jsproj::package_json(&vars.names.package))?;
                 }
                 tracked::track(home, &dir, Lang::Javascript)?;
@@ -848,13 +869,21 @@ fn run_template(home: &Home, here: &std::path::Path, action: TemplateCmd) -> Res
                 bail!("a template id is GROUP/KIND, e.g. python/my-ml");
             }
             let dest = template::root(home).join(&id);
-            if force && dest.exists() {
-                std::fs::remove_dir_all(&dest)?;
+            if !force && dest.exists() {
+                bail!("{} already exists (use --force to replace it)", dest.display());
             }
             let src = lang::find_project(here).map(|(d, _)| d).unwrap_or_else(|| here.to_path_buf());
             let src = if template::guess_parts(here).len() > 1 { here.to_path_buf() } else { src };
             let n = lang::names(&name.unwrap_or_else(|| src.file_name().unwrap_or_default().to_string_lossy().to_string()));
-            let r = template::save(&src, &dest, &n, &description)?;
+            // build the new one beside the old: only a finished template replaces it (and `src` may BE the old one)
+            let fresh = dest.with_file_name(format!(".saving-{}", std::process::id()));
+            let r = template::save(&src, &fresh, &n, &description).inspect_err(|_| {
+                let _ = std::fs::remove_dir_all(&fresh);
+            })?;
+            if dest.exists() {
+                std::fs::remove_dir_all(&dest)?;
+            }
+            std::fs::rename(&fresh, &dest)?;
             println!("saved {} as template {id} ({} files):", src.display(), r.kept.len());
             for k in &r.kept {
                 println!("  kept      {}", k.display());

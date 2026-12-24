@@ -23,6 +23,11 @@ pub fn normalize(name: &str) -> String {
     out
 }
 
+/// one file or folder name and nothing else: joining it to a folder can never leave that folder
+pub fn plain_name(s: &str) -> bool {
+    !s.is_empty() && s != "." && s != ".." && !s.contains(|c: char| c == '/' || c == '\\' || c.is_control())
+}
+
 /// which pods can share a package? 
 /// a wheels's tags (from its WHEEL file) say what it runs on
 /// if EVERY tag ends in "-none-any", the package is pure Python and works on any Python 3, so its pod tag is "any"

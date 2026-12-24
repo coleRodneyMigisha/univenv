@@ -29,8 +29,8 @@ try:
             elif _key == "merged":
                 _name, *_members = _value.split("|")
                 _MERGED.append((_name, _members))
-except OSError:
-    pass
+except (OSError, ValueError):
+    pass    # unreadable or damaged: the program still starts
 
 
 def _check_missing():
@@ -45,8 +45,11 @@ def _record_usage():
     prefix = _STORE + os.sep
     used = set()
     for module in list(sys.modules.values()):
-        path = getattr(module, "__file__", None)
-        if path and path.startswith(prefix):
+        try:
+            path = getattr(module, "__file__", None)
+        except Exception:
+            continue    # a lazy module whose import fails: skip it, keep recording the rest
+        if isinstance(path, str) and path.startswith(prefix):
             parts = path[len(prefix):].split(os.sep)    # name, version, tag, rest...
             if len(parts) > 3:
                 used.add("==".join(parts[:3]))

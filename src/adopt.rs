@@ -10,10 +10,12 @@
 
 
 use crate::distinfo::{Dist, scan_site, script_name};
+use crate::doctor::record_hash;
 use crate::home::Home;
 use crate::pod::{self, PodKey};
 use crate::project::{self, Lock, Project, ProjectFile};
 use crate::venv::{venv_python_version, venv_site};
+use std::collections::BTreeMap;
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeSet;
 use std::fs;
@@ -100,6 +102,63 @@ fn prune_empty_dirs(root: &Path) {
 }
 
 
+/// an adoption's moved files, inside the venv. It only exists while one is running, or after one was interrupted
+const BACKUP: &str = ".univenv-backup";
+
+/// remove everything link() wrote and put every moved file back where it was
+fn undo(home: &Home, venv: &Path, site: &Path) -> Result<()> {
+    let backup = venv.join(BACKUP);
+    project::link(home, venv, &[])?; // removes the scripts and merged folders link() made: before the originals return
+    let _ = fs::remove_file(venv.join(".univenv-scripts"));
+    for f in ["_univenv.pth", "_univenv.txt", "_univenv_hook.py"] {
+        let _ = fs::remove_file(site.join(f));
+    }
+    let _ = fs::remove_dir(site.join("__pycache__")); // only if our hook's cache was all it held
+    let scripts = backup.join("_venv_bin");
+    for e in walkdir::WalkDir::new(&backup).into_iter() {
+        let path = e?.into_path();
+        if path.is_dir() && !path.is_symlink() {
+            continue;
+        }
+        let dst = match path.strip_prefix(&scripts) {
+            Ok(name) => venv.join("bin").join(name),
+            Err(_) => site.join(path.strip_prefix(&backup)?),
+        };
+        fs::create_dir_all(dst.parent().unwrap())?;
+        fs::rename(&path, &dst).with_context(|| format!("cannot put back {}", dst.display()))?;
+    }
+    fs::remove_dir_all(&backup)?;
+    Ok(())
+}
+
+/// why `dist` must stay as it is in the venv, if it must. Moving its files into the store and deleting the originals is only safe if the store's copy is the same as what was there.
+/// `hashes`: every hash any installed package recorded for a path (two packages may own one file)
+fn keep_reason(site: &Path, dist: &Dist, pod: &Path, hashes: &BTreeMap<&str, Vec<&str>>) -> Option<String> {
+    let root = site.canonicalize().ok()?;
+    let in_store = pod.join(pod::MANIFEST).exists();
+    for e in &dist.record {
+        let rel = e.path.as_str();
+        if script_name(rel).is_some() || rel.starts_with("..") || rel.starts_with('/') {
+            continue;
+        }
+        let file = site.join(rel);
+        if file.parent().and_then(|p| p.canonicalize().ok()).is_some_and(|p| !p.starts_with(&root)) {
+            return Some(format!("{rel} is reached through a link that leaves the venv"));
+        }
+        let top = rel.split('/').next().unwrap_or_default();
+        let Some(recorded) = e.hash.as_deref().filter(|h| h.starts_with("sha256=") && !top.ends_with(".dist-info")) else { continue };
+        let Ok(bytes) = fs::read(&file) else { continue };
+        if !hashes[rel].contains(&record_hash(&bytes).as_str()) {
+            return Some(format!("{rel} was changed after it was installed"));
+        }
+        if in_store && fs::read(pod.join(rel)).map(|b| record_hash(&b)).ok().as_deref() != Some(recorded) {
+            return Some(format!("{rel} differs from the copy of this version already in the store"));
+        }
+    }
+    None
+}
+
+
 pub fn adopt(home: &Home, venv: &Path, dry_run: bool) -> Result<AdoptReport> {
     let venv = venv.canonicalize().with_context(|| format!("{} does not exist", venv.display()))?;
     if venv.join(project::PROJECT_FILE).exists() {
@@ -107,15 +166,31 @@ pub fn adopt(home: &Home, venv: &Path, dry_run: bool) -> Result<AdoptReport> {
     }
     let site = venv_site(&venv)?;
     let python = venv_python_version(&venv)?;
+    let backup = venv.join(BACKUP);
+    if backup.exists() {
+        // an adoption was killed half way: put its files back before looking at anything
+        if !dry_run {
+            undo(home, &venv, &site)?;
+        }
+    } else if site.join("_univenv.txt").exists() {
+        bail!("{} is already linked to univenv's pods (run `univenv sync` in its project)", venv.display());
+    }
     let (dists, problems) = scan_site(&site)?;
     let mut report = AdoptReport { skipped: problems, ..Default::default() };
     let mut chosen = Vec::new();
 
-    for d in dists {
+    let mut hashes: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for e in dists.iter().flat_map(|d| &d.record) {
+        hashes.entry(&e.path).or_default().extend(e.hash.as_deref());
+    }
+    for d in &dists {
+        let pod = PodKey { name: d.name.clone(), version: d.version.clone(), tag: crate::names::pod_tag(&d.tags, &python) }.dir(home);
         if d.editable {
             report.skipped.push(format!("{} {} (editable install of your own code)", d.name, d.version));
+        } else if let Some(why) = keep_reason(&site, d, &pod, &hashes) {
+            report.skipped.push(format!("{} {} ({why})", d.name, d.version));
         } else {
-            chosen.push(d);
+            chosen.push(d.clone());
         }
     }
     for d in &chosen {
@@ -142,23 +217,26 @@ pub fn adopt(home: &Home, venv: &Path, dry_run: bool) -> Result<AdoptReport> {
     }
 
     // move the venv's own copies aside, link, and test
-    let backup = venv.join(".univenv-backup");
-    let _ = fs::remove_dir_all(&backup);
+    fs::create_dir_all(&backup)?;
     let mut moved = Vec::new();
-    let mut moved_scripts = Vec::new();
     let (bin, bin_backup) = (venv.join("bin"), backup.join("_venv_bin"));
-    for d in &chosen {
-        for rel in own_files(d) {
-            if move_file(&site, &backup, &rel)? {
-                moved.push(rel);
+    let moving = (|| -> Result<()> {
+        for d in &chosen {
+            for rel in own_files(d) {
+                if move_file(&site, &backup, &rel)? {
+                    moved.push(rel);
+                }
+            }
+            // link() rewrites these scripts; keep the originals so a rollback can put them back
+            for name in own_scripts(d) {
+                move_file(&bin, &bin_backup, &name)?;
             }
         }
-        // link() rewrites these scripts; keep the originals so a rollback can put them back
-        for name in own_scripts(d) {
-            if move_file(&bin, &bin_backup, &name)? {
-                moved_scripts.push(name);
-            }
-        }
+        Ok(())
+    })();
+    if let Err(e) = moving {
+        undo(home, &venv, &site)?;
+        return Err(e);
     }
     // an emptied x.dist-info folder left in site-packages would hide the pod's own metadata
     // (the package then reads its version as None), so remove those before testing
@@ -181,23 +259,15 @@ pub fn adopt(home: &Home, venv: &Path, dry_run: bool) -> Result<AdoptReport> {
     let lost: Vec<&String> = before.difference(&after).collect();
     if linked.is_err() || !lost.is_empty() {
         // ROLLBACK: put every file back where it was, and remove our files
-        for rel in &moved {
-            move_file(&backup, &site, rel)?;
-        }
-        project::link(home, &venv, &[])?; // removes the scripts link() wrote..
-        for name in &moved_scripts {
-            move_file(&bin_backup, &bin, name)?; // ...and the originals come back
-        }
-        let _ = fs::remove_file(venv.join(".univenv-scripts"));
-        let _ = fs::remove_dir(site.join("__pycache__")); // only if our hook's cache was all it held
-        for f in ["_univenv.pth", "_univenv.txt", "_univenv_hook.py"] {
-            let _ = fs::remove_file(site.join(f));
-        }
-        let _ = fs::remove_dir_all(&backup);
+        undo(home, &venv, &site)?;
         linked?;
         bail!("adoption undone: these modules imported before but not after: {lost:?}");
     }
-    fs::remove_dir_all(&backup)?;
+    // renamed first: a kill during the delete must not look like an interrupted adoption
+    let done = venv.join(".univenv-backup-done");
+    let _ = fs::remove_dir_all(&done);
+    fs::rename(&backup, &done)?;
+    fs::remove_dir_all(&done)?;
     remove_orphan_caches(&site);
     prune_empty_dirs(&site);
 

@@ -1,21 +1,19 @@
 //! Rust projects: there is nothing to share (the downloaded crates are already shared, once, in
 //! ~/.cargo/registry), but target/ holds gigabytes of build output. A dormant project's target/
-//! is removed with `cargo clean`; the next `cargo build` recreates it, offline.
+//! is removed; the next `cargo build` recreates it, offline.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use std::path::Path;
-use std::process::Command;
 
-/// `cargo clean` in `dir`; returns the bytes freed.
+/// Delete `dir`/target and nothing else; returns the bytes freed.
+/// Not `cargo clean`: that deletes whatever CARGO_TARGET_DIR or a config file names as the target folder,
+/// which can be shared with other projects. A linked target/ loses only the link.
 pub fn clean(dir: &Path) -> Result<u64> {
-    let size = crate::tracked::dir_size(&dir.join("target"));
+    let target = dir.join("target");
+    let size = crate::tracked::dir_size(&target);
     if size == 0 {
         return Ok(0);
     }
-    let status = Command::new("cargo").arg("clean").arg("--quiet").current_dir(dir).status()
-        .context("cannot run cargo")?;
-    if !status.success() {
-        bail!("cargo clean failed in {}", dir.display());
-    }
+    std::fs::remove_dir_all(&target).with_context(|| format!("cannot remove {}", target.display()))?;
     Ok(size)
 }

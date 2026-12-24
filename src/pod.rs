@@ -36,7 +36,8 @@ impl PodKey {
     pub fn parse(text: &str) -> Option<PodKey> {
         let mut parts = text.split("==");
         let (name, version, tag) = (parts.next()?, parts.next()?, parts.next()?);
-        if parts.next().is_some() || name.is_empty() || version.is_empty() || tag.is_empty() {
+        // each part names a folder in the store
+        if parts.next().is_some() || ![name, version, tag].iter().all(|p| crate::names::plain_name(p)) {
             return None;
         }
         Some(PodKey { 
@@ -95,6 +96,9 @@ pub fn import_dist(home: &Home, site: &Path, dist: &Dist, python: &str) -> Resul
         return Ok((key, false));
     }
     // Build the pod in .incoming first, then move it into place in one rename. If anything fails half-way, the store never contains a half-copied pod.
+    if PodKey::parse(&key.to_string()).as_ref() != Some(&key) {
+        bail!("{key}: not a usable package name and version");
+    }
     let tmp = home.incoming().join(format!("{key}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp)?;
@@ -131,6 +135,9 @@ pub fn import_dist(home: &Home, site: &Path, dist: &Dist, python: &str) -> Resul
     };
     write_atomic(&tmp.join(MANIFEST), &toml::to_string(&manifest)?)?;
     fs::create_dir_all(final_dir.parent().unwrap())?;
+    if final_dir.exists() {
+        fs::remove_dir_all(&final_dir)?; // no manifest: what is left of an interrupted delete
+    }
     fs::rename(&tmp, &final_dir).with_context(|| format!("cannot move pod into {}", final_dir.display()))?;
     Ok((key, true))
 }

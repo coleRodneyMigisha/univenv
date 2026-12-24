@@ -23,8 +23,26 @@ fn run(mut cmd: Command, what: &str) -> Result<()> {
     Ok(())
 }
 
+/// univenv.toml can come with a cloned folder, and uv RUNS whatever file `--python` points at: allow a version
+/// ("3.14", "pypy@3.11") or the full path of an interpreter that is not part of the project
+fn check_python(project: &Path, python: &str) -> Result<()> {
+    if !python.contains('/') && !python.starts_with('-') {
+        return Ok(());
+    }
+    let p = Path::new(python);
+    let inside = match (p.canonicalize(), project.canonicalize()) {
+        (Ok(a), Ok(b)) => a.starts_with(b),
+        _ => true,
+    };
+    if !p.is_absolute() || p.starts_with("/proc") || inside {
+        bail!("python = {python:?}: give a version like \"3.14\", or the full path of an interpreter outside the project");
+    }
+    Ok(())
+}
+
 // make an EMPTY virtual environment (no pip): univenv manages what is inside it
 pub fn create_venv(venv: &Path, python: &str) -> Result<()> {
+    check_python(venv.parent().unwrap_or(venv), python)?;
     let mut cmd = Command::new("uv");
     cmd.args(["venv", "--quiet", "--offline", "--python", python]).arg(venv);
     run(cmd, &format!("create a Python {python} environment"))
@@ -40,6 +58,7 @@ pub fn create_venv(venv: &Path, python: &str) -> Result<()> {
      if !online {
          cmd.arg("--offline");
      }
-     cmd.args(extra).args(requirements);
+     // after "--" nothing is read as an option: the requirements come from the project's own files
+     cmd.args(extra).arg("--").args(requirements);
      run(cmd, &format!("install {}", requirements.join(" ")))
  }

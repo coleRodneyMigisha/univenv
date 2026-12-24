@@ -1,9 +1,9 @@
 //! projects: a folder with `univenv.toml` (what you asked for), a `univenv.lock` (exactly which pods that resolved to) and a thin virtual environment whose site-packages holds no packages, only a `_univenv.pth` file pointing at the pods in the store
 
 
-use crate::distinfo::scan_site;
+use crate::distinfo::{is_venv_own, scan_site};
 use crate::home::{Home, write_atomic};
-use crate::names::{normalize, requirement_name};
+use crate::names::{normalize, plain_name, requirement_name};
 use crate::pod::{self, PodKey};
 use crate::uvcli;
 use crate::venv::{venv_python_version, venv_site};
@@ -56,7 +56,11 @@ impl Project {
     pub fn load(dir: &Path) -> Result<Project> {
         let p = dir.join(PROJECT_FILE);
         let text = fs::read_to_string(&p).with_context(|| format!("no {PROJECT_FILE} in {}", dir.display()))?;
-        let file = toml::from_str(&text).with_context(|| format!("bad TOML in {}", p.display()))?;
+        let file: ProjectFile = toml::from_str(&text).with_context(|| format!("bad TOML in {}", p.display()))?;
+        // univenv writes into the venv, and this file can come with a cloned folder
+        if Path::new(&file.venv).components().any(|c| !matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir)) {
+            bail!("{}: venv = {:?} must be a folder inside the project", p.display(), file.venv);
+        }
         Ok(Project { dir: dir.to_path_buf(), file })
     }
 
@@ -85,7 +89,11 @@ impl Project {
         if !p.exists() {
             return Ok(None);
         }
-        Ok(Some(toml::from_str(&fs::read_to_string(&p)?).with_context(|| format!("bad {}", p.display()))?))
+        let lock: Lock = toml::from_str(&fs::read_to_string(&p)?).with_context(|| format!("bad {}", p.display()))?;
+        if let Some(k) = lock.pod.iter().find(|k| PodKey::parse(&k.to_string()).as_ref() != Some(*k)) {
+            bail!("{}: {:?} is not a pod", p.display(), k.to_string());
+        }
+        Ok(Some(lock))
     }
 
     pub fn save_lock(&self, lock: &Lock) -> Result<()> {
@@ -127,7 +135,7 @@ pub fn link(home: &Home, venv: &Path, pods: &[PodKey]) -> Result<()> {
     }
     // packages merged from several pods last time (see `merge_split_packages`)
     if let Ok(old) = fs::read_to_string(site.join(MERGED_LIST)) {
-        for name in old.lines().filter(|l| !l.is_empty() && !l.contains(['/', '\\']) && *l != "..") {
+        for name in old.lines().filter(|l| plain_name(l)) {
             let _ = fs::remove_dir_all(site.join(name));
         }
     }
@@ -142,7 +150,7 @@ pub fn link(home: &Home, venv: &Path, pods: &[PodKey]) -> Result<()> {
     }
     let scripts_list = venv.join(".univenv-scripts");
     if let Ok(old) = fs::read_to_string(&scripts_list) {
-        for name in old.lines().filter(|l| !l.is_empty()) {
+        for name in old.lines().filter(|l| plain_name(l) && !is_venv_own(l)) {
             let _ = fs::remove_file(venv.join("bin").join(name));
         }
     }
@@ -172,14 +180,12 @@ pub fn link(home: &Home, venv: &Path, pods: &[PodKey]) -> Result<()> {
             for e in entries {
                 let p = e?.path();
                 let name = p.file_name().unwrap().to_string_lossy().to_string();
-                let body = fs::read(&p)?;
-                let rest = match body.strip_prefix(b"#!") {
-                    Some(after) => after.splitn(2, |b| *b == b'\n').nth(1).unwrap_or(&[]).to_vec(), 
-                    None => body.clone()
-                };
-                let mut script = format!("#!{}\n", venv.join("bin").join("python").display()).into_bytes();
-                script.extend_from_slice(&rest);
+                if is_venv_own(&name) {
+                    continue;
+                }
+                let script = repoint(fs::read(&p)?, &venv.join("bin").join("python"));
                 let dst = venv.join("bin").join(&name);
+                let _ = fs::remove_file(&dst); // never write through a link
                 fs::write(&dst, script)?;
                 fs::set_permissions(&dst, fs::Permissions::from_mode(0o755))?;
                 scripts.push(name);
@@ -205,6 +211,29 @@ pub fn link(home: &Home, venv: &Path, pods: &[PodKey]) -> Result<()> {
 }
 
 
+/// a pod's console script with its first line pointing at `python`. Scripts of other languages (sh, bash) stay as they are.
+fn repoint(body: Vec<u8>, python: &Path) -> Vec<u8> {
+    let rest = match body.strip_prefix(b"#!") {
+        Some(after) => {
+            let mut lines = after.splitn(2, |b| *b == b'\n');
+            if !lines.next().unwrap_or_default().windows(6).any(|w| w == b"python") {
+                return body;
+            }
+            lines.next().unwrap_or_default()
+        }
+        None => &body[..],
+    };
+    let python = python.display().to_string();
+    // the kernel cuts a #! line at the first space (and at 127 bytes): then go through sh, as pip and uv do
+    let head = if python.len() > 125 || python.contains(char::is_whitespace) {
+        let quoted = python.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$").replace('`', "\\`");
+        format!("#!/bin/sh\n'''exec' \"{quoted}\" \"$0\" \"$@\"\n' '''\n")
+    } else {
+        format!("#!{python}\n")
+    };
+    [head.as_bytes(), rest].concat()
+}
+
 /// Some distributions share one package folder: PySide6 puts `PySide6/` in three wheels, and only one has the
 /// `__init__.py`. On `sys.path` Python takes that one folder and never looks at the others, so `PySide6.QtCore`
 /// vanishes. For every top-level folder that is in two or more pods and has an `__init__.py` in at least one,
@@ -221,13 +250,19 @@ fn merge_split_packages(home: &Home, site: &Path, pods: &[PodKey]) -> Result<Vec
             }
         }
     }
-    let mut merged = Vec::new();
+    let mut merged: Vec<(String, Vec<PodKey>)> = Vec::new();
     for (name, keys) in seen {
         if keys.len() < 2 || !keys.iter().any(|k| k.dir(home).join(&name).join("__init__.py").exists()) {
             continue;
         }
+        // last time's merged folders are already gone, so anything here is somebody's real files: leave it alone
         let target = site.join(&name);
-        let _ = fs::remove_dir_all(&target);
+        if target.symlink_metadata().is_ok() {
+            continue;
+        }
+        // on record before it is built: after a kill, the next link still knows it is ours to remove
+        let list: Vec<&str> = merged.iter().map(|(d, _)| d.as_str()).chain([name.as_str()]).collect();
+        write_atomic(&site.join(MERGED_LIST), &list.join("\n"))?;
         for key in &keys {
             hard_link_tree(&key.dir(home).join(&name), &target)?;
         }

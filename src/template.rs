@@ -102,7 +102,7 @@ pub fn instantiate(t: &Template, dest: &Path, v: &Vars) -> Result<(Vec<PathBuf>,
             fs::create_dir_all(&out)?;
             continue;
         }
-        if out.exists() {
+        if out.symlink_metadata().is_ok() {
             skipped.push(out);
             continue;
         }
@@ -128,7 +128,7 @@ const SKIP_DIRS: &[&str] = &[
     ".mypy_cache", "dist", "build", ".next", "out", ".idea", ".vscode", ".ipynb_checkpoints",
 ];
 const SKIP_FILES: &[&str] = &[
-    ".env", "univenv.toml", "univenv.lock", "pnpm-lock.yaml", "package-lock.json", "yarn.lock", "Cargo.lock",
+    "univenv.toml", "univenv.lock", "pnpm-lock.yaml", "package-lock.json", "yarn.lock", "Cargo.lock",
     "uv.lock", "jars.lock", ".DS_Store",
 ];
 /// Data and model files: what a project produces or downloads, not what a new project starts with.
@@ -192,8 +192,12 @@ fn placeholderise(text: &str, names: &Names) -> (String, usize) {
 
 fn left_out_reason(path: &Path, size: u64) -> Option<&'static str> {
     let name = path.file_name()?.to_string_lossy().to_string();
+    // .env, .env.local, .env.production ...: only the examples are safe to copy
+    if (name == ".env" || name.starts_with(".env.")) && ![".example", ".sample", ".template"].iter().any(|e| name.ends_with(e)) {
+        return Some("secrets (.env.example is kept)");
+    }
     if SKIP_FILES.contains(&name.as_str()) {
-        return Some(if name == ".env" { "secrets (.env.example is kept)" } else { "lockfile or univenv file" });
+        return Some("lockfile or univenv file");
     }
     let lower = name.to_lowercase();
     if lower.ends_with(".jar") {
@@ -244,9 +248,10 @@ pub fn packages_of(dir: &Path, lang: Lang) -> Vec<String> {
             let mut out = Vec::new();
             for table in ["\"dependencies\"", "\"devDependencies\""] {
                 if let Some(i) = text.find(table)
-                    && let (Some(open), Some(close)) = (text[i..].find('{'), text[i..].find('}'))
+                    && let Some(open) = text[i..].find('{')
+                    && let Some(close) = text[i + open..].find('}')
                 {
-                    let names = text[i + open + 1..i + close].split(',')
+                    let names = text[i + open + 1..i + open + close].split(',')
                         .filter_map(|entry| entry.split(':').next())
                         .map(|key| key.trim().trim_matches('"'))
                         .filter(|key| !key.is_empty());
@@ -281,6 +286,10 @@ pub fn save(src: &Path, dest: &Path, names: &Names, description: &str) -> Result
         let out = dest.join(&out_rel);
         if e.file_type().is_dir() {
             fs::create_dir_all(&out)?;
+            continue;
+        }
+        if e.file_type().is_symlink() {
+            report.left_out.push((rel, "a link (what it points at is not copied)"));
             continue;
         }
         let size = e.metadata()?.len();

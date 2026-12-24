@@ -66,7 +66,12 @@ pub fn archive_pod(home: &Home, key: &PodKey) -> Result<u64> {
         tar.into_inner()?.finish()?; // finish the gzip stream: without this, the file is truncated
     }
     fs::rename(&tmp, &final_path)?;
-    fs::remove_dir_all(&dir)?;
+    // move it out of the store in one step, then delete: a kill half way must not leave a pod that looks complete
+    let trash = home.incoming().join(format!("trash-{key}-{}", std::process::id()));
+    fs::create_dir_all(home.incoming())?;
+    let _ = fs::remove_dir_all(&trash);
+    fs::rename(&dir, &trash)?;
+    fs::remove_dir_all(&trash)?;
     remove_empty_parents(home, key)?;
     Ok(fs::metadata(&final_path)?.len())
 }
@@ -87,6 +92,9 @@ pub fn restore_pod(home: &Home, key: &PodKey) -> Result<()> {
     tar::Archive::new(GzDecoder::new(fs::File::open(&archive)?)).unpack(&tmp)?;
     let dir = key.dir(home);
     fs::create_dir_all(dir.parent().unwrap())?;
+    if dir.exists() {
+        fs::remove_dir_all(&dir)?; // no manifest: what is left of an interrupted delete
+    }
     fs::rename(&tmp, &dir)?;
     fs::remove_file(&archive)?;
     pod::touch(home, key)?;  // restored because someone needs it: do not archive it again tomorrow

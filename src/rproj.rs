@@ -40,21 +40,30 @@ pub fn new_project(home: &Home, dir: &Path) -> Result<()> {
 pub fn use_cache(home: &Home, dir: &Path) -> Result<bool> {
     let env = dir.join(".Renviron");
     write_if_absent(&env, &format!("RENV_PATHS_CACHE=\"{}\"\n", cache_dir(home).display()))?;
-    Ok(fs::read_to_string(&env)?.contains("RENV_PATHS_CACHE"))
+    Ok(fs::read_to_string(&env).unwrap_or_default().contains("RENV_PATHS_CACHE"))
 }
 
 /// Never overwrite a file the user already has.
 fn write_if_absent(path: &Path, text: &str) -> Result<()> {
-    if !path.exists() {
+    if path.symlink_metadata().is_err() {
         fs::write(path, text).with_context(|| format!("cannot write {}", path.display()))?;
     }
     Ok(())
 }
 
+/// `renv/library`, but only if it really is this project's own folder: if it, or `renv`, is a link to somewhere else, this is a path that does not exist, and nothing gets cleaned.
+fn library(dir: &Path) -> std::path::PathBuf {
+    let lib = dir.join("renv/library");
+    match (lib.canonicalize(), dir.canonicalize()) {
+        (Ok(real), Ok(root)) if real == root.join("renv/library") => lib,
+        _ => std::path::PathBuf::new(),
+    }
+}
+
 /// What `gc` may remove from `renv/library`: every file and link, except renv's own package.
 /// Without that package renv would have to download itself before it could restore anything.
 fn removable(dir: &Path) -> impl Iterator<Item = walkdir::DirEntry> {
-    WalkDir::new(dir.join("renv/library"))
+    WalkDir::new(library(dir))
         .into_iter()
         .filter_entry(|e| !(e.file_name() == "renv" && e.path().join("DESCRIPTION").is_file()))
         .filter_map(|e| e.ok())
@@ -74,7 +83,7 @@ pub fn clean(dir: &Path) -> Result<u64> {
         fs::remove_file(e.path()).with_context(|| format!("cannot remove {}", e.path().display()))?;
     }
     // Folders left empty go too, deepest first; `remove_dir` refuses any that still hold something.
-    for e in WalkDir::new(dir.join("renv/library")).contents_first(true).into_iter().filter_map(|e| e.ok()) {
+    for e in WalkDir::new(library(dir)).contents_first(true).into_iter().filter_map(|e| e.ok()) {
         if e.file_type().is_dir() {
             let _ = fs::remove_dir(e.path());
         }

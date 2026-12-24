@@ -74,9 +74,16 @@ pub fn doctor(home: &Home, verify: bool) -> Result<Vec<String>> {
             }
             Err(e) => out.push(format!("{}: {e:#} (run `univenv sync`)", dir.display())),
         }
-        let Some(lock) = project.lock()? else {
-            out.push(format!("{}: no univenv.lock (run `univenv sync`)", dir.display()));
-            continue;
+        let lock = match project.lock() {
+            Ok(Some(lock)) => lock,
+            Ok(None) => {
+                out.push(format!("{}: no univenv.lock (run `univenv sync`)", dir.display()));
+                continue;
+            }
+            Err(e) => {
+                out.push(format!("{}: {e:#}", dir.display()));
+                continue;
+            }
         };
         for key in &lock.pod {
             if key.dir(home).join(pod::MANIFEST).exists() {
@@ -91,8 +98,9 @@ pub fn doctor(home: &Home, verify: bool) -> Result<Vec<String>> {
     }
     if verify {
         for m in pod::list(home)? {
-            for problem in verify_pod(home, &m)? {
-                out.push(format!("{}: {problem}", m.key()));
+            match verify_pod(home, &m) {
+                Ok(problems) => out.extend(problems.into_iter().map(|p| format!("{}: {p}", m.key()))),
+                Err(e) => out.push(format!("{}: cannot check: {e:#}", m.key())),
             }
         }
     }

@@ -53,7 +53,20 @@ impl Home {
         let root = match std::env::var_os("UNIVENV_HOME") {
             Some(v) if !v.is_empty() => PathBuf::from(v), _ => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("univenv")
         };
-        Home { root }
+        // venvs and pnpm are told where the store is: that must not depend on the current folder
+        Home { root: std::path::absolute(&root).unwrap_or(root) }
+    }
+
+    /// one univenv at a time may change things; held until the returned file is dropped
+    pub fn lock(&self) -> Result<fs::File> {
+        fs::create_dir_all(&self.root)?;
+        let p = self.root.join(".lock");
+        let f = fs::File::options().create(true).append(true).open(&p).with_context(|| format!("cannot open {}", p.display()))?;
+        if f.try_lock().is_err() {
+            eprintln!("waiting for another univenv to finish...");
+            f.lock()?;
+        }
+        Ok(f)
     }
 
     pub fn store(&self) -> PathBuf {
@@ -123,8 +136,13 @@ pub fn write_atomic(path: &Path, text: &str) -> Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("tmp-univenv");
-    fs::write(&tmp, text).with_context(|| format!("cannot write {}", tmp.display()))?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = path.with_file_name(format!(".{name}.tmp-univenv-{}", std::process::id()));
+    // create_new never follows a link someone else left at that name
+    let _ = fs::remove_file(&tmp);
+    fs::File::options().write(true).create_new(true).open(&tmp)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes()))
+        .with_context(|| format!("cannot write {}", tmp.display()))?;
     fs::rename(&tmp, path).with_context(|| format!("cannot replace {}", tmp.display()))?;
     Ok(())
 }

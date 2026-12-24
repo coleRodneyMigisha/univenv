@@ -15,7 +15,8 @@ One shared store for every project on this computer.
   `~/univenv/renv-cache` (`RENV_PATHS_CACHE`, written to a new project's `.Renviron`), so `renv/library` only holds links. Idle projects lose
   the packages in `renv/library` after 30 days (renv itself stays); `univenv restore` runs
   `renv::restore()`, offline, from the cache.
-- **Rust**: idle projects get `cargo clean` after 30 days (crates stay shared in `~/.cargo/registry`).
+- **Rust**: idle projects lose their own `target/` after 30 days (crates stay shared in `~/.cargo/registry`;
+  a shared `CARGO_TARGET_DIR` is never touched).
 - **Templates**: `univenv start` asks what you are starting and builds the skeleton from
   `~/univenv/templates/<group>/<kind>/`; `univenv template save` turns a project into a template.
 
@@ -34,6 +35,11 @@ univenv restore                       # bring back what gc archived or cleaned (
 univenv template list | show ID | save ID [--name NAME] [--description TEXT]
 univenv stats | univenv doctor
 ```
+
+`adopt` leaves a package in the venv, and says why, if its files were changed after install, differ from
+the copy of that version already in the store, or are reached through a link out of the venv. A project's
+`venv` must be a folder inside the project, and `python` in `univenv.toml` a version such as `3.14` (or the
+full path of an interpreter outside the project). A linked `renv/` or `renv/library` is never cleaned.
 
 pnpm never runs packages' install scripts unless you approve them (`pnpm approve-builds` in the
 project). Python packages offline: add `--find-links` folders to `uv_args` in `~/univenv/config.toml`.

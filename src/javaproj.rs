@@ -49,7 +49,8 @@ impl Coord {
     pub fn parse(s: &str) -> Result<Coord> {
         let parts: Vec<&str> = s.trim().split(':').collect();
         match parts.as_slice() {
-            [g, a, v] if !g.is_empty() && !a.is_empty() && !v.is_empty() => {
+            // each part names a folder in the store and is an argument to Coursier
+            [g, a, v] if [g, a, v].iter().all(|p| crate::names::plain_name(p) && !p.starts_with(['-', '.'])) => {
                 Ok(Coord { group: g.to_string(), artifact: a.to_string(), version: v.to_string() })
             }
             _ => bail!("{s:?} is not group:artifact:version (e.g. org.xerial:sqlite-jdbc:3.54.1.0)"),
@@ -107,7 +108,15 @@ pub fn load_lock(dir: &Path) -> Result<Option<Lock>> {
     if !p.exists() {
         return Ok(None);
     }
-    Ok(Some(toml::from_str(&fs::read_to_string(&p)?).with_context(|| format!("bad TOML in {}", p.display()))?))
+    let lock: Lock = toml::from_str(&fs::read_to_string(&p)?).with_context(|| format!("bad TOML in {}", p.display()))?;
+    // the lock comes with the project, so a cloned one can say anything
+    for j in &lock.jar {
+        Coord::parse(&j.coord)?;
+        if !crate::names::plain_name(&j.file) || !j.file.ends_with(".jar") {
+            bail!("{}: {:?} is not a jar file name", p.display(), j.file);
+        }
+    }
+    Ok(Some(lock))
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -204,7 +213,12 @@ fn link_or_copy(from: &Path, to: &Path) -> Result<()> {
         fs::create_dir_all(parent)?;
     }
     if fs::hard_link(from, to).is_err() {
-        fs::copy(from, to).with_context(|| format!("cannot copy {} to {}", from.display(), to.display()))?;
+        // Never copy INTO a file that is already there: it may be a hard link to a jar in the store or in
+        // Coursier's cache, and every project sharing it would get the new bytes. Copy beside, then rename.
+        let tmp = to.with_extension(format!("tmp-univenv-{}", std::process::id()));
+        let _ = fs::remove_file(&tmp);
+        fs::copy(from, &tmp).and_then(|_| fs::rename(&tmp, to))
+            .with_context(|| format!("cannot copy {} to {}", from.display(), to.display()))?;
     }
     Ok(())
 }
@@ -383,7 +397,9 @@ fn javac(dir: &Path, src: &str, out: &str, cp: &str) -> Result<()> {
 
 /// Compile src/main/java (and, for tests, src/test/java) with every warning an error.
 pub fn compile(home: &Home, dir: &Path, with_test: bool) -> Result<Lock> {
+    let held = home.lock()?; // only while lib/ and the store change, not while the program runs
     sync(home, dir, false)?;
+    drop(held);
     let lock = load_lock(dir)?.unwrap_or_default();
     javac(dir, "src/main/java", "out/classes", &classpath(dir, &lock, &[], false))?;
     if with_test {
