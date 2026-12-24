@@ -37,7 +37,7 @@ pub struct Dist {
 impl Dist {
     /// bytes on disk according to RECORD
     pub fn size(&self) -> u64 {
-        self.record.iter().filter_map(|e| e.size).sum()
+        self.record.iter().filter_map(|e| e.size).fold(0, u64::saturating_add)
     }
 
     /// the import names this package provides, e.g. ["requests"] or ["_pytest", "py", "pytest"]

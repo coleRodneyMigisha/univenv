@@ -34,15 +34,16 @@ fn check_python(project: &Path, python: &str) -> Result<()> {
         (Ok(a), Ok(b)) => a.starts_with(b),
         _ => true,
     };
-    if !p.is_absolute() || p.starts_with("/proc") || inside {
+    let climbs = p.components().any(|c| c == std::path::Component::ParentDir);
+    if !p.is_absolute() || p.starts_with("/proc") || climbs || inside {
         bail!("python = {python:?}: give a version like \"3.14\", or the full path of an interpreter outside the project");
     }
     Ok(())
 }
 
 // make an EMPTY virtual environment (no pip): univenv manages what is inside it
-pub fn create_venv(venv: &Path, python: &str) -> Result<()> {
-    check_python(venv.parent().unwrap_or(venv), python)?;
+pub fn create_venv(project: &Path, venv: &Path, python: &str) -> Result<()> {
+    check_python(project, python)?;
     let mut cmd = Command::new("uv");
     cmd.args(["venv", "--quiet", "--offline", "--python", python]).arg(venv);
     run(cmd, &format!("create a Python {python} environment"))

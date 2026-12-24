@@ -357,6 +357,24 @@ fn many_commands_at_once_lose_nothing() {
     assert_eq!((failed, kept), (0, 40));
 }
 
+#[test]
+fn absurd_numbers_and_stray_files_cost_nothing() {
+    let (home, work) = setup("numbers");
+    put(&home.join("archive/x==1==any.tar.gz"), "");
+    for days in ["213503982334601", "18446744073709551615"] {
+        let (ok, out) = univenv(&home, &work, &["purge", "--older-than-days", days]);
+        assert!(ok && home.join("archive/x==1==any.tar.gz").exists(), "{days}: {out}");
+    }
+    pod(&home, "demo", &[("demo/__init__.py", "")]);
+    put(&home.join("store/demo/.DS_Store"), "");
+    let (ok, out) = univenv(&home, &work, &["gc", "--quiet", "--dry-run"]);
+    assert!(ok, "{out}");
+    let site = venv(&work.join("v"));
+    dist(&site, "big", &[], "a,,18446744073709551615\nb,,18446744073709551615\n");
+    let (ok, out) = univenv(&home, &work, &["scan", "v"]);
+    assert!(ok, "{out}");
+}
+
 // ---------- adopt ----------
 
 #[test]

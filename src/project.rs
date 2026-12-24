@@ -312,7 +312,7 @@ pub fn sync(home: &Home, project: &Project, online: bool) -> Result<SyncReport> 
     home.init()?;
     let venv = project.venv();
     if !venv.join("pyvenv.cfg").exists() {
-        uvcli::create_venv(&venv, &project.file.python)?;
+        uvcli::create_venv(&project.dir, &venv, &project.file.python)?;
     }
     let python = venv_python_version(&venv)?;
     let mut report = SyncReport::default();

@@ -59,9 +59,16 @@ pub fn doctor(home: &Home, verify: bool) -> Result<Vec<String>> {
         }
     }
     for dir in home.projects()? {
-        let Ok(project) = Project::load(&dir) else {
-            out.push(format!("{}: project folder or univenv.toml is gone (`univenv forget` it)", dir.display()));
-            continue;
+        let project = match Project::load(&dir) {
+            Ok(project) => project,
+            Err(_) if !dir.join(crate::project::PROJECT_FILE).exists() => {
+                out.push(format!("{}: project folder or univenv.toml is gone (`univenv forget` it)", dir.display()));
+                continue;
+            }
+            Err(e) => {
+                out.push(format!("{}: {e:#}", dir.display())); // still there, but refused: say why
+                continue;
+            }
         };
         let venv = project.venv();
         match venv_site(&venv) {

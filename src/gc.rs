@@ -126,7 +126,8 @@ pub fn list_archives(home: &Home) -> Result<Vec<(PodKey, u64, i64)>> {
 pub fn purge(home: &Home, older_than_days: u64, now: i64) -> Result<Vec<(PodKey, u64)>> {
     let mut gone = Vec::new();
     for (key, size, when) in list_archives(home)? {
-        if now - when >= older_than_days as i64 * DAY {
+        // a huge number of days means "keep", not (after wrapping round) "delete everything"
+        if now - when >= i64::try_from(older_than_days).unwrap_or(i64::MAX).saturating_mul(DAY) {
             fs::remove_file(key.archive_file(home))?;
             let _ = fs::remove_file(key.marker(home));
             gone.push((key, size));

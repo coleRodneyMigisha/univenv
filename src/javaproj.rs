@@ -112,8 +112,8 @@ pub fn load_lock(dir: &Path) -> Result<Option<Lock>> {
     // the lock comes with the project, so a cloned one can say anything
     for j in &lock.jar {
         Coord::parse(&j.coord)?;
-        if !crate::names::plain_name(&j.file) || !j.file.ends_with(".jar") {
-            bail!("{}: {:?} is not a jar file name", p.display(), j.file);
+        if !crate::names::plain_name(&j.file) {
+            bail!("{}: {:?} is not a file name", p.display(), j.file);
         }
     }
     Ok(Some(lock))

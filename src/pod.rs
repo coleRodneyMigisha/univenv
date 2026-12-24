@@ -152,11 +152,16 @@ pub fn list(home: &Home) -> Result<Vec<Manifest>> {
     }
     for name in fs::read_dir(&store)? {
         let name = name?.path();
+        // a stray file (a .DS_Store, an editor's backup) is not a pod and must not stop gc
         if !name.is_dir() || name.file_name().is_some_and(|n| n == ".incoming") {
             continue;
         }
         for version in fs::read_dir(&name)? {
-            for tag in fs::read_dir(version?.path())? {
+            let version = version?.path();
+            if !version.is_dir() {
+                continue;
+            }
+            for tag in fs::read_dir(version)? {
                 let dir = tag?.path();
                 if let Ok(m) = Manifest::load(&dir) {
                     out.push(m);
